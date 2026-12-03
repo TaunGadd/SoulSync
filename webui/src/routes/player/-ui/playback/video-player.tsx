@@ -7,8 +7,9 @@
  * the engine owns the <video>; this only moves it between the two frames.
  *
  * keys while full screen: space or k play/pause, j/l or arrows 10 seconds,
- * up/down volume, f full screen, m mute, n next, e episodes, i stats,
- * c subtitles, escape closes what's open, then leaves.
+ * up/down volume, f full screen, m mute, n next, e episodes, h chapters,
+ * i stats, c subtitles, s skips an intro / recap / credits, r reacts,
+ * escape closes what's open, then leaves.
  */
 
 import { useQueryClient } from '@tanstack/react-query';
@@ -20,7 +21,10 @@ import { converting } from '../../-engine/describe';
 import { current, nextIndex } from '../../-engine/queue';
 import { clock } from '../../-engine/timeline';
 import { NextIcon, PauseIcon, PlayIcon } from '../icons';
+import { ReportIssueButton } from '../report-issue';
+import { MomentsLayer, ReactButton, SendMomentButton, useMomentsFor } from '../social/moments';
 import { inPlayer } from '../trailer';
+import { ChaptersPanel } from './chapters-panel';
 import {
   AudioMenu,
   PictureMenu,
@@ -35,6 +39,7 @@ import { EpisodesPanel } from './episodes-panel';
 import { FindSubtitles } from './find-subtitles';
 import {
   BackSecondsIcon,
+  ChaptersIcon,
   EpisodesIcon,
   CloseIcon,
   ChevronDownBigIcon,
@@ -44,8 +49,14 @@ import {
   StatsIcon,
 } from './icons';
 import { MarkButton, useMarks } from './marks';
+import {
+  handleWatchPartyPlayerToggle,
+  PartyReactionsOverlay,
+  setActiveWatchPartyId,
+} from './party-reactions';
 import s from './playback.module.css';
 import { SeekBar } from './seek-bar';
+import { SkipButton } from './skip-button';
 import { StatsOverlay } from './stats';
 import { SubtitleOverlay } from './subtitles';
 import { ChannelButtons } from './tuner';
@@ -90,7 +101,15 @@ function FullPlayer({ state, onLeave }: { state: PlayerState; onLeave: () => voi
   const [fullscreen, setFullscreen] = useState(false);
   const [stats, setStats] = useState(false);
   const [episodes, setEpisodes] = useState(false);
+  const [chaptersOpen, setChaptersOpen] = useState(false);
+  const chaptersButton = useRef<HTMLButtonElement>(null);
+  const hasChapters = state.chapters.length > 1;
+  const closeChapters = useCallback(() => {
+    setChaptersOpen(false);
+    chaptersButton.current?.focus({ preventScroll: true });
+  }, []);
   const marks = useMarks(item);
+  const social = useMomentsFor(item, state);
   const [finding, setFinding] = useState(false);
   const fit = useFit();
   useEffect(() => {
@@ -103,7 +122,7 @@ function FullPlayer({ state, onLeave }: { state: PlayerState; onLeave: () => voi
   useMountVideo(frame, true);
 
   const episodesOpen = useRef(false);
-  episodesOpen.current = episodes || finding;
+  episodesOpen.current = episodes || finding || chaptersOpen;
   const wake = useCallback(() => {
     // someone's here: no "are you still watching?"
     getEngine().activity();
@@ -134,12 +153,18 @@ function FullPlayer({ state, onLeave }: { state: PlayerState; onLeave: () => voi
         'input, textarea, select, [role="menu"]',
       );
       if (typing) return;
-      // a menu is open: its own keys (escape closes it, and only it)
-      if (document.querySelector('[role="menu"]')) return;
+      // the chapter strip moves along with the arrows and closes on escape itself
+      if ((e.target as HTMLElement | null)?.closest?.('[data-own-keys]')) return;
+      // a menu or a dialog is open over the player (report an issue, a sheet):
+      // its own keys. escape closes it, and only it; space doesn't pause behind it
+      if (document.querySelector('[role="menu"], [aria-modal="true"]')) return;
       const v = engine.getState();
+      const togglePlayOrParty = () => {
+        if (!handleWatchPartyPlayerToggle()) engine.toggle();
+      };
       const act: Record<string, () => void> = {
-        ' ': () => engine.toggle(),
-        k: () => engine.toggle(),
+        ' ': togglePlayOrParty,
+        k: togglePlayOrParty,
         j: () => engine.skip(-10),
         l: () => engine.skip(10),
         ArrowLeft: () => engine.skip(-10),
@@ -150,14 +175,20 @@ function FullPlayer({ state, onLeave }: { state: PlayerState; onLeave: () => voi
         m: () => engine.setMuted(!v.muted),
         n: () => engine.next(),
         i: () => setStats((v) => !v),
-        e: () => setEpisodes((v) => !v),
+        e: () => (setChaptersOpen(false), setEpisodes((v) => !v)),
+        h: () => {
+          if (v.chapters.length < 2) return;
+          setEpisodes(false);
+          setFinding(false);
+          setChaptersOpen((open) => !open);
+        },
         c: () => {
           const first = v.tracks?.subtitles.find((t) => t.kind !== 'unknown');
           engine.setSubtitle(v.subtitle ? null : (first?.id ?? null));
         },
         Escape: () =>
           episodesOpen.current
-            ? (setEpisodes(false), setFinding(false))
+            ? (setEpisodes(false), setFinding(false), setChaptersOpen(false))
             : document.fullscreenElement
               ? void document.exitFullscreen()
               : onLeave(),
@@ -194,7 +225,9 @@ function FullPlayer({ state, onLeave }: { state: PlayerState; onLeave: () => voi
       <div
         ref={frame}
         className={s.fullFrame}
-        onClick={() => engine.toggle()}
+        onClick={() => {
+          if (!handleWatchPartyPlayerToggle()) engine.toggle();
+        }}
         onDoubleClick={toggleFullscreen}
       />
       <Dimmer brightness={brightness} />
@@ -218,6 +251,9 @@ function FullPlayer({ state, onLeave }: { state: PlayerState; onLeave: () => voi
         </div>
       ) : null}
 
+      <PartyReactionsOverlay hudVisible={!idle} />
+      {social.on ? <MomentsLayer state={state} moments={social.moments} /> : null}
+      <SkipButton state={state} />
       <div className={s.fullTop}>
         <button
           type="button"
@@ -228,7 +264,6 @@ function FullPlayer({ state, onLeave }: { state: PlayerState; onLeave: () => voi
           data-nav
         >
           <ChevronDownBigIcon />
-          <span>Minimize</span>
         </button>
         <div className={s.fullTitles}>
           <span className={s.fullTitle}>{item.title}</span>
@@ -242,11 +277,23 @@ function FullPlayer({ state, onLeave }: { state: PlayerState; onLeave: () => voi
               : ''}
           </span>
         ) : null}
+        <ReportIssueButton
+          entityType={item.type}
+          entityId={item.id}
+          title={item.title}
+          subtitle={item.subtitle}
+          positionSec={state.position}
+          iconOnly
+          className={s.ctl}
+        />
         <button
           type="button"
           className={s.ctl}
           aria-label="Stop and close"
-          onClick={() => engine.stop()}
+          onClick={() => {
+            setActiveWatchPartyId(null);
+            engine.stop();
+          }}
           data-nav
         >
           <CloseIcon />
@@ -260,6 +307,17 @@ function FullPlayer({ state, onLeave }: { state: PlayerState; onLeave: () => voi
         <FindSubtitles state={state} onClose={() => setFinding(false)} />
       ) : episodes && item.type === 'episode' ? (
         <EpisodesPanel state={state} onClose={() => setEpisodes(false)} />
+      ) : chaptersOpen && hasChapters ? (
+        <ChaptersPanel
+          chapters={state.chapters}
+          position={state.position}
+          duration={state.duration}
+          onPick={(start) => {
+            engine.seek(start);
+            closeChapters();
+          }}
+          onClose={closeChapters}
+        />
       ) : (
         <EndScreen state={state} />
       )}
@@ -271,7 +329,10 @@ function FullPlayer({ state, onLeave }: { state: PlayerState; onLeave: () => voi
           duration={state.duration}
           buffered={state.buffered}
           chapters={state.chapters}
+          spans={state.tracks?.markers}
           marks={marks}
+          heat={social.moments?.heat}
+          peaks={social.moments?.peaks}
           onSeek={(t) => engine.seek(t)}
         />
         <div className={s.fullRow}>
@@ -280,7 +341,9 @@ function FullPlayer({ state, onLeave }: { state: PlayerState; onLeave: () => voi
               type="button"
               className={s.playBtn}
               aria-label={playing ? 'Pause' : 'Play'}
-              onClick={() => engine.toggle()}
+              onClick={() => {
+                if (!handleWatchPartyPlayerToggle()) engine.toggle();
+              }}
               data-nav
             >
               {playing ? <PauseIcon /> : <PlayIcon />}
@@ -331,12 +394,37 @@ function FullPlayer({ state, onLeave }: { state: PlayerState; onLeave: () => voi
                 title="Episodes (e)"
                 onClick={() => {
                   setFinding(false);
+                  setChaptersOpen(false);
                   setEpisodes((v) => !v);
                 }}
                 data-nav
               >
                 <EpisodesIcon />
               </button>
+            ) : null}
+            {hasChapters ? (
+              <button
+                ref={chaptersButton}
+                type="button"
+                className={s.ctl}
+                aria-label="Chapters"
+                aria-pressed={chaptersOpen}
+                title="Chapters (h)"
+                onClick={() => {
+                  setFinding(false);
+                  setEpisodes(false);
+                  setChaptersOpen((v) => !v);
+                }}
+                data-nav
+              >
+                <ChaptersIcon />
+              </button>
+            ) : null}
+            {social.on ? (
+              <>
+                <ReactButton item={item} className={s.ctl} />
+                <SendMomentButton item={item} className={s.ctl} />
+              </>
             ) : null}
             <MarkButton item={item} />
             <AudioMenu state={state} />

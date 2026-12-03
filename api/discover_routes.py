@@ -32,6 +32,7 @@ from api.source_playlists import (
     _get_metadata_fallback_source,
     _save_source_bubble_snapshot,
 )
+from core.connect.device_access import device_playback
 from core.discovery.hero import get_discover_hero as _discover_hero_get
 from core.discovery.blocked import (  # noqa: E402
     ARTISTS, GRAPH, NAMES, WORKS, hide_blocked_in_response as _hide_blocked,
@@ -1924,7 +1925,7 @@ def get_seasonal_albums(season_key):
 @bp.route('/api/discover/seasonal-playlist', methods=['GET'])
 @bp.route('/api/discover/seasonal/<season_key>/playlist', methods=['GET'])
 @requires("music.discover")
-@_hide_blocked({'tracks': WORKS})
+@_hide_blocked({'tracks': WORKS}, holiday=False)
 def get_seasonal_playlist(season_key='current'):
     """Get curated playlist for a specific season (or current season)."""
     try:
@@ -2016,6 +2017,11 @@ def get_seasonal_playlist(season_key='current'):
                         tracks.append(track_dict)
 
         config = SEASONAL_CONFIG[season_key]
+        if season_key != 'christmas':
+            # #2332: the christmas playlist is holiday music on purpose, the
+            # other seasons follow the holiday setting
+            from core.holiday_music import filter_tracks
+            tracks = filter_tracks(tracks)
 
         return jsonify({
             "success": True,
@@ -3533,6 +3539,7 @@ def get_your_artist_info(artist_id):
 
 @bp.route('/api/image-proxy', methods=['GET'])
 @signed_in
+@device_playback
 def image_proxy():
     """Proxy external images to avoid CORS issues for canvas rendering.
 
@@ -3635,6 +3642,7 @@ def image_cache_prune():
 
 @bp.route('/api/image-cache/<cache_key>', methods=['GET'])
 @signed_in
+@device_playback
 def serve_cached_image(cache_key):
     """Serve a registered image URL from SoulSync's disk cache."""
     if not re.fullmatch(r'[a-f0-9]{64}', cache_key or ''):

@@ -29,6 +29,7 @@ import {
   Row,
   Say,
   StatusWords,
+  Switch,
   Tag,
   TextArea,
   TextField,
@@ -51,10 +52,12 @@ import {
   getServer,
   type LiveCode,
   type NewCode,
+  type PairingStatus,
   type Probe,
   renameDevice,
   revokeDevice,
   saveAddresses,
+  setUpnpEnabled,
   type ServerInfo,
 } from './api';
 import css from './devices.module.css';
@@ -62,6 +65,9 @@ import { MusicAppsCard } from './music-apps';
 import { groupFingerprint } from './server-fingerprint';
 
 export const DEVICES_TAB = 'devices';
+
+// where the player app is downloaded, for a phone that doesn't have it yet
+const APP_RELEASES = 'https://github.com/Nezreka/soulsync-mobile-app/releases';
 
 const toast = (message: string, type = 'info') =>
   (window as Window & { showToast?: (m: string, t?: string) => void }).showToast?.(message, type);
@@ -181,7 +187,7 @@ export function DevicesPage({ opened, active }: SettingsTabProps) {
         <div className={s.cards} aria-label="Devices">
           <Card
             title="Pair a device"
-            hint="Pair a phone, a car or a speaker app with a one-time code. It picks a profile and can only play: never settings, downloads or people."
+            hint="Pair the SoulSync app on a phone, tablet, TV, or car with a one-time code for movies, shows, music, podcasts, and audiobooks. It picks a profile and can only play: never settings, downloads, or people."
             actions={
               <Btn kind="primary" id="devices-add" busy={busy} onClick={() => void add()}>
                 Add a device
@@ -192,6 +198,8 @@ export function DevicesPage({ opened, active }: SettingsTabProps) {
               <ShownCode
                 code={shown.code}
                 since={shown.at}
+                connect={data?.server?.connect ?? shown.code.connect}
+                onChanged={() => void reload()}
                 onCancel={() => void cancel(shown.code.id)}
                 onDone={() => setShown(null)}
               />
@@ -353,14 +361,111 @@ function DeviceItem({ d, since, onChanged }: { d: Device; since: number; onChang
   );
 }
 
+/** "192.168.1.5:8443" */
+function hostPort(t: { ip: string; port: number }) {
+  return t.ip.includes(':') ? `[${t.ip}]:${t.port}` : `${t.ip}:${t.port}`;
+}
+
+/**
+ * Whether a phone can find this server with a code right now, and where it
+ * will connect after (#2328). Said before the code, so nobody scans a code
+ * that can't work without knowing why.
+ */
+export function PairingReadiness({
+  connect,
+  onChanged,
+}: {
+  connect: PairingStatus;
+  onChanged: () => void;
+}) {
+  const [busy, setBusy] = useState(false);
+  const home = connect.targets.filter((t) => t.home);
+  const away = connect.targets.filter((t) => !t.home);
+  const port = connect.tls_port ?? 8443;
+  const upnpOff = connect.upnp ? !connect.upnp.enabled : false;
+
+  const turnOnUpnp = async () => {
+    setBusy(true);
+    const r = await setUpnpEnabled(true);
+    setBusy(false);
+    if (!r.ok) {
+      toast(r.message, 'error');
+      return;
+    }
+    toast(
+      r.data.upnp?.active
+        ? `Remote access open on port ${r.data.upnp.external_port}`
+        : `Turned on, but no router answered. Forward TCP ${port} yourself.`,
+      r.data.upnp?.active ? 'info' : 'error',
+    );
+    onChanged();
+  };
+
+  return (
+    <div className={css.stack} data-testid="pairing-readiness">
+      {connect.ready ? (
+        <StatusWords tone="ok" live>
+          Connected for pairing
+        </StatusWords>
+      ) : (
+        <Note>
+          <b>The app can&apos;t find this server yet.</b> {connect.words}
+          {connect.error ? ` Last error: ${connect.error}.` : ''}
+        </Note>
+      )}
+      {connect.ready && !connect.listening ? (
+        <Note>
+          {`The app connects on port ${port}, and it isn't open on this server`}
+          {connect.listener_error ? `: ${connect.listener_error}` : ''}. Restart SoulSync, or set
+          another port.
+        </Note>
+      ) : null}
+      {home.length ? (
+        <div className={itemClass.dim}>
+          {'After the code, the app connects to '}
+          <span className={css.mono}>{home.map(hostPort).join(', ')}</span>
+          {away.length ? (
+            <>
+              {' at home, or '}
+              <span className={css.mono}>{away.map(hostPort).join(', ')}</span>
+              {' away'}
+            </>
+          ) : null}
+          {`. Keep the phone on the same wifi as this server. In Docker, publish port ${port} (${port}:${port}).`}
+        </div>
+      ) : (
+        <Note>
+          No home address found for this server, so a phone at home can&apos;t connect. Open this
+          page at the server&apos;s home address (like http://192.168.1.20:8008) and make a new
+          code.
+        </Note>
+      )}
+      {upnpOff ? (
+        <FieldLine wrap>
+          <span className={itemClass.dim}>
+            {`Away from home, the app needs port ${port} open on your router.`}
+          </span>
+          <Btn small busy={busy} onClick={() => void turnOnUpnp()}>
+            Turn on automatic remote access
+          </Btn>
+        </FieldLine>
+      ) : null}
+    </div>
+  );
+}
+
 function ShownCode({
   code,
   since,
+  connect,
+  onChanged,
   onCancel,
   onDone,
 }: {
   code: NewCode;
   since: number;
+  connect?: PairingStatus;
+  onChanged: () => void;
   onCancel: () => void;
   onDone: () => void;
 }) {
@@ -368,6 +473,7 @@ function ShownCode({
   const fp = typeof code.payload.fingerprint === 'string' ? code.payload.fingerprint : '';
   return (
     <div className={css.pad}>
+      {connect ? <PairingReadiness connect={connect} onChanged={onChanged} /> : null}
       <div className={css.shown} role="region" aria-label="Pairing code">
         <div className={css.stack}>
           <div>
@@ -391,7 +497,20 @@ function ShownCode({
             </Btn>
           </FieldLine>
         </div>
-        <QrImage className={css.qr} text={code.payload_text} label="Pairing QR code" />
+        <figure className={css.qrBox}>
+          <QrImage
+            className={css.qr}
+            text={code.qr_text || code.payload_text}
+            label="Pairing QR code"
+          />
+          <figcaption className={`${itemClass.dim} ${css.qrNote}`}>
+            Scan with your phone&apos;s camera to open the SoulSync Player app. No app yet? Get it
+            at{' '}
+            <a href={APP_RELEASES} target="_blank" rel="noopener noreferrer">
+              github.com/Nezreka/soulsync-mobile-app/releases
+            </a>
+          </figcaption>
+        </figure>
       </div>
     </div>
   );
@@ -421,6 +540,7 @@ function ThisServer({
   const [checking, setChecking] = useState(false);
   const [result, setResult] = useState<CheckResult | null>(null);
   const [probe, setProbe] = useState<Probe | null>(null);
+  const [upnpBusy, setUpnpBusy] = useState(false);
 
   // the saved addresses fill the fields when they change, not on every
   // reload (the page looks again every few seconds while a code is up)
@@ -476,6 +596,25 @@ function ThisServer({
     setProbe(r.data.probe);
   };
 
+  const toggleUpnp = async (enabled: boolean) => {
+    setUpnpBusy(true);
+    const r = await setUpnpEnabled(enabled);
+    setUpnpBusy(false);
+    if (!r.ok) {
+      toast(r.message, 'error');
+      return;
+    }
+    toast(
+      enabled
+        ? r.data.upnp?.active
+          ? `Remote access open on port ${r.data.upnp.external_port}`
+          : 'Automatic port forwarding enabled (no UPnP router responded)'
+        : 'Automatic port forwarding turned off',
+      'info',
+    );
+    onSaved();
+  };
+
   const outside = probe?.hits.filter((h) => h.via === 'outside') ?? [];
   const last = outside[outside.length - 1];
   return (
@@ -498,6 +637,35 @@ function ThisServer({
         ) : (
           <Note info>No addresses found yet. Add the remote address below.</Note>
         )}
+      </Row>
+      <Row
+        label="Automatic remote access (UPnP / NAT-PMP)"
+        htmlFor="devices-upnp-toggle"
+        help="Optional. Asks your home router to open a port for mobile data automatically (off by default — leave off if you use a manual forward, Tailscale, or a reverse proxy)."
+      >
+        <div className={css.stack}>
+          <FieldLine>
+            <Switch
+              id="devices-upnp-toggle"
+              checked={!!server.upnp?.enabled}
+              disabled={upnpBusy}
+              onChange={(e) => void toggleUpnp(e.target.checked)}
+            />
+            {server.upnp?.enabled ? (
+              server.upnp.active ? (
+                <StatusWords tone="ok">
+                  {`Active — ${server.upnp.external_ip ?? 'WAN'}:${server.upnp.external_port} → ${server.upnp.internal_port} (${server.upnp.method === 'natpmp' ? 'NAT-PMP' : 'UPnP'})`}
+                </StatusWords>
+              ) : (
+                <StatusWords tone="warn">
+                  {`No UPnP / NAT-PMP router responded. Forward TCP ${server.upnp.internal_port} manually.`}
+                </StatusWords>
+              )
+            ) : (
+              <span className={itemClass.dim}>Off (LAN only unless forwarded manually)</span>
+            )}
+          </FieldLine>
+        </div>
       </Row>
       <Row
         field

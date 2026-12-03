@@ -1,19 +1,20 @@
-**SoulSync 3.6.9 is out** :musical_note:
+**SoulSync 3.7.1 is out** :musical_note:
 
-**Heads up.** The auth proxy header is now ignored until you add your proxy's address under Settings > System > Security > Trusted proxy addresses. Until then people get the PIN screen.
+**Live TV & DVR.** HDHomeRun, M3U/IPTV and XMLTV with a shared HLS relay, timeshift pause/rewind and DVR rules that record into your library.
 
-**The player.** Open the player from the sidebar and everything you own plays in one full-screen app: music, movies, TV, YouTube, audiobooks and podcasts. A home each profile arranges, a TV guide of channels made from your library, SoulSync's own playlists with Get what you don't have, transcoding for files a browser can't play, synced lyrics, watching now and a watchlist.
+**Transcoding & AI subtitles.** Real GPU transcoding with CPU fallback, HLS quality switching with HDR tonemapping, Trickplay previews, skip intro/recap/credits, and a Whisper subtitle queue with auto-sync and translation.
 
-**Settings, rebuilt.** Nine tabs with pills, side sheets for every source and service, one search over every label, and a save status that says what's holding a save.
+**Music analysis.** Waveforms, BPM/key, Sweet Fades, Sonic Radio and ReplayGain levelling, plus holiday music in season (#2332) and genres that roll up to their parent (#2373).
 
-**Music apps.** Any Subsonic or OpenSubsonic app can play from SoulSync as one profile, with conversion for mobile data. Pair it from the new Settings > Devices.
+**Reactions & Send to.** React while you watch with animated emoji, see when others reacted on the seek bar, and send anyone a title or one moment in it with a note. Comments get reactions and replies.
 
-**Folder watching.** Off by default. Turn it on in Settings > Library > Folders: local disks are watched live, network shares on a timer.
+**The player.** Plex-style title pages, Play version, a Guest profile, Play on (your phone drives the TV), two-way Plex/Jellyfin Continue Watching, and auto-play next.
 
-**Library and listening.** A coverage check for your media server's folders, Spotify history import, your own plays on every artist page, a full Discover for new profiles, Your Year extras, blends that need consent and filled tags.
+**Player App 0.6.0.** Picture in picture, home screen widgets, Android Auto, Play on, skip intro, voice search, reactions and Send to on Android and Shield TV.
+<https://github.com/Nezreka/soulsync-mobile-app/releases/latest>
 
-**Downloads.** Downloads wait out a lost Soulseek login, near-misses clear themselves, and Lidarr gets album requests as one album (thanks savemosca, #2219, #2225, #2226).
+**Playlists & downloads.** Your playlist order reaches the server (#2374), rotating personalized playlists (#2351), Apple Music ID matching (#2377), pipelines for every profile (#2378), multiple download clients (#2336) and Subsonic streaming (#2341).
 
-**Fixes.** Releases stay whole under their first artist (thanks Ericsson, #2239, #2240), manual search for TV shows (thanks Thibs, #2233), the move a track dialog (thanks Vidariondr, #2241), dead files and playlist readback (thanks carlosjfcasero), the download chain and streaming imports (thanks PfannkuchenWolf), Greek and Cyrillic names (thanks selimovd), big wishlists (thanks xcrittpm), and more. First loads are about 3 MB instead of 16.
+**Fixes.** Re-tag findings that close (#2381, #2383), the cleaner keeps hand-picked songs (#2382), a gated remote access port, and fixes across #2327 to #2383.
 
 Full notes on GitHub.

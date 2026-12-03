@@ -34,6 +34,18 @@ _SYNC_MODE_OPTIONS = [
     {"value": "replace", "label": "Replace (delete and recreate)"},
 ]
 
+# #2378: an admin's "all" run can cover every profile's mirrors. the server
+# checks the automation's owner is an admin (core/playlists/all_profiles)
+ALL_PROFILES_HELP = (
+    "Also runs every other profile's mirrored playlists, each as its owner. "
+    "Left alone: disabled and guest profiles, a profile with its own all-playlists "
+    "automation, and any playlist with its own schedule or with auto sync paused."
+)
+_ALL_PROFILES_FIELD = {
+    "key": "all_profiles", "type": "checkbox", "label": "For every profile",
+    "default": False, "admin_only": True, "requires": "all", "description": ALL_PROFILES_HELP,
+}
+
 TRIGGERS: list[dict] = [
     {"type": "schedule", "label": "Schedule", "icon": "clock", "scope": "both", "description": "Run on a timer interval", "available": True,
      "config_fields": [
@@ -370,7 +382,8 @@ ACTIONS: list[dict] = [
     {"type": "refresh_mirrored", "label": "Refresh Mirrored Playlist", "icon": "copy", "description": "Re-fetch playlist from source and update mirror", "available": True,
      "config_fields": [
          {"key": "playlist_id", "type": "mirrored_playlist_select", "label": "Playlist"},
-         {"key": "all", "type": "checkbox", "label": "Refresh all mirrored playlists", "default": False}
+         {"key": "all", "type": "checkbox", "label": "Refresh all mirrored playlists", "default": False},
+         _ALL_PROFILES_FIELD,
      ]},
     {"type": "sync_playlist", "label": "Sync Playlist", "icon": "sync", "description": "Sync mirrored playlist to media server", "available": True,
      "config_fields": [
@@ -391,6 +404,7 @@ ACTIONS: list[dict] = [
      "config_fields": [
          {"key": "playlist_id", "type": "mirrored_playlist_select", "label": "Playlist"},
          {"key": "all", "type": "checkbox", "label": "Process all mirrored playlists", "default": False},
+         _ALL_PROFILES_FIELD,
          {"key": "skip_wishlist", "type": "checkbox", "label": "Skip wishlist processing", "default": False},
          {"key": "sync_mode", "type": "select", "label": "Sync mode", "options": _SYNC_MODE_OPTIONS, "default": ""},
      ]},
@@ -502,7 +516,7 @@ ACTIONS: list[dict] = [
     # Tagged scope='video' so they appear ONLY on the video automation
     # builder, never the music one. Their handlers bridge into core.video.
     {"type": "video_scan_library", "label": "Scan Video Library", "icon": "refresh", "scope": "video",
-     "description": "Tell the media server to rescan your selected movie/TV sections, then read what it found into SoulSync", "available": True,
+     "description": "Read your movie/TV library into SoulSync: your media server is asked to rescan first; with Standalone, SoulSync reads your own folders", "available": True,
      "config_fields": [
          {"key": "mode", "type": "select", "label": "Mode",
           "options": [{"value": "full", "label": "Full (add + refresh)"},
@@ -517,8 +531,8 @@ ACTIONS: list[dict] = [
      ]},
     # Post-download chain actions (two stages, like music's scan_library +
     # start_database_update). Stage 1 nudges the server; stage 2 reads it in.
-    {"type": "video_scan_server", "label": "Scan Video Server", "icon": "refresh", "scope": "video",
-     "description": "Get the server to index new downloads (skips the scan if it already has them), waits until it finishes, then fires 'Video Library Scan Done'", "available": True,
+    {"type": "video_scan_server", "label": "Index New Video Files", "icon": "refresh", "scope": "video",
+     "description": "Make sure new downloads are in your library: your media server is asked to index them (skipped when it already has them) and SoulSync waits for it; with Standalone they are already in. Then fires 'Video Library Scan Done'", "available": True,
      "config_fields": [
          {"key": "media_type", "type": "select", "label": "Library",
           "options": [{"value": "all", "label": "Movies + TV"},
@@ -595,6 +609,8 @@ ACTIONS: list[dict] = [
          {"key": "max_simultaneous_downloads", "type": "number", "label": "Max downloads per run", "default": 3, "min": 1,
           "description": "Caps how many items one drain run hands to the download clients; the rest wait for the next run. Does not affect RSS Sync or manual grabs."}
      ]},
+    {"type": "player_notify_library", "label": "Player Notifications", "icon": "bell", "scope": "both",
+     "description": "Tell each profile what's new for them in the player: new episodes of shows they watch, well-rated films, watchlist titles that arrived, season premieres, new albums from artists they play, and home video memories. Reads only what changed since the last run, so a run is cheap. Each profile picks what it hears in the player's Settings, Notifications. Pair with a 5-minute schedule.", "available": True},
     {"type": "video_rss_sync", "label": "RSS Sync (Instant Grabs)", "icon": "download", "scope": "video",
      "description": "Sonarr-speed acquisition: every few minutes, pull your indexers' newest releases from Prowlarr (one aggregate call, no searching) and instantly grab any that match your wishlist — a wanted episode lands minutes after it's posted instead of at the next hourly drain. Respects your quality profile, upgrade cutoff, blocklist and download mode (needs torrent/usenet enabled + Prowlarr). Pair with a 15-minute schedule. Grabs new feed matches on sight — it is NOT subject to the Process Movie/Episode Wishlist 'Max downloads per run' cap.", "available": True},
     {"type": "video_extto_fresh_refresh", "label": "Refresh Fresh Releases", "icon": "download", "scope": "video",

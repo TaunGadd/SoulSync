@@ -102,6 +102,27 @@ export interface Address {
   url: string;
 }
 
+/** where pairing stands (#2328): can a phone find this server right now */
+export interface PairingTarget {
+  ip: string;
+  port: number;
+  /** a home address; the others are for away from home */
+  home: boolean;
+}
+
+export interface PairingStatus {
+  state: 'connected' | 'connecting' | 'setting_up' | 'displaced' | 'off';
+  ready: boolean;
+  words: string;
+  error: string | null;
+  /** the https port the app connects to is open on this machine */
+  listening: boolean;
+  listener_error: string | null;
+  tls_port: number | null;
+  targets: PairingTarget[];
+  upnp?: UpnpStatus;
+}
+
 export interface NewCode {
   id: number;
   code: string;
@@ -110,7 +131,11 @@ export interface NewCode {
   seconds_left: number;
   payload: Record<string, unknown>;
   payload_text: string;
+  /** what the QR shows: a soulsync://pair link (older servers: missing) */
+  qr_text?: string;
   warnings: string[];
+  /** older servers: missing */
+  connect?: PairingStatus;
 }
 
 export const getCodes = (signal?: AbortSignal) =>
@@ -145,6 +170,15 @@ export interface Guidance {
   body: string;
 }
 
+export interface UpnpStatus {
+  enabled: boolean;
+  active: boolean;
+  method: 'upnp' | 'natpmp' | null;
+  external_ip: string | null;
+  external_port: number | null;
+  internal_port: number;
+}
+
 export interface ServerInfo extends ServerIdentity {
   addresses: Address[];
   remote_url: string | null;
@@ -152,6 +186,8 @@ export interface ServerInfo extends ServerIdentity {
   warnings: string[];
   probe: Probe | null;
   guidance: Guidance[];
+  upnp?: UpnpStatus;
+  connect?: PairingStatus;
 }
 
 export interface CheckResult {
@@ -165,6 +201,9 @@ export const getServer = (signal?: AbortSignal) =>
 
 export const saveAddresses = (remote_url: string, custom_urls: string[]) =>
   call<ServerInfo>('/api/devices/addresses', json('PUT', { remote_url, custom_urls }));
+
+export const setUpnpEnabled = (enabled: boolean) =>
+  call<ServerInfo>('/api/devices/upnp', json('PUT', { enabled }));
 
 export const checkReachability = () =>
   call<{ result: CheckResult | null; probe: Probe; guidance: Guidance[] }>(
@@ -194,6 +233,11 @@ export interface MusicApps {
   slots_range: [number, number];
   formats: string[];
   ffmpeg: boolean;
+  on_the_fly_enabled?: boolean;
+  on_the_fly_ttl_days?: number;
+  on_the_fly_promote_wishlist?: boolean;
+  /** the Daily Mixes listed as playlists in music apps (on unless turned off) */
+  show_daily_mixes?: boolean;
 }
 
 export interface NewMusicApp {
@@ -217,4 +261,8 @@ export const saveMusicAppSettings = (body: {
   bridge?: Partial<Record<BridgeServer['id'], boolean>>;
   transcode_format?: string;
   transcode_slots?: number;
+  on_the_fly_enabled?: boolean;
+  on_the_fly_ttl_days?: number;
+  on_the_fly_promote_wishlist?: boolean;
+  show_daily_mixes?: boolean;
 }) => call<MusicApps>('/api/devices/music-apps/settings', json('PUT', body));

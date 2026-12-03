@@ -118,6 +118,7 @@ class ConfigManager:
         # Enrichment services
         'listenbrainz.token',
         'acoustid.api_key',
+        'acoustid.user_key',         # the person's own key, sent on every lookup (#2318)
         'lastfm.api_key',
         'lastfm.api_secret',
         'lastfm.session_key',
@@ -137,6 +138,13 @@ class ConfigManager:
         'metasync.local_api_key',
         # Sign in with OIDC
         'security.oidc_client_secret',
+        # the seerr in front of soulsync (#2324)
+        'seerr_compat.seerr_api_key',
+        # give back (#2335): the person's musicbrainz tokens, the pkce
+        # verifier of a link in progress, a self-registered app's secret
+        'giveback.musicbrainz_auth',
+        'giveback.musicbrainz_pending',
+        'giveback.musicbrainz_client_secret',
     })
 
     def _get_fernet(self) -> Fernet:
@@ -293,6 +301,54 @@ class ConfigManager:
                 logger.info("Sensitive config values encrypted successfully")
         except Exception as e:
             logger.warning(f"Could not migrate encryption: {e}")
+
+    _TRANSFER_PERMANENT_FLAG = 'config_transfer_permanent_on_1289'
+
+    def _migrate_transfer_permanent_on(self):
+        """one-time: turn 'Music library folder is my permanent library' on
+        where it is saved as off.
+
+        the switch was added off by default (#904, june), and the settings
+        page wrote the checkbox on every save, so every install that saved
+        settings before #1289 made it on by default (october) holds an
+        explicit off it never chose. with it off a standalone deep scan
+        moves files it doesn't recognize out of the music folder. on is the
+        safe setting and the intended one; someone who wants a drop area can
+        turn it off again, and this never runs twice."""
+        try:
+            conn = self._connect_db()
+            try:
+                done = conn.execute("SELECT 1 FROM metadata WHERE key = ?",
+                                    (self._TRANSFER_PERMANENT_FLAG,)).fetchall()
+            finally:
+                conn.close()
+            if done:
+                return
+            section = self.config_data.get('import')
+            changed = isinstance(section, dict) and section.get('transfer_is_permanent') is False
+            if changed:
+                section['transfer_is_permanent'] = True
+                if not self._save_to_database(self.config_data):
+                    section['transfer_is_permanent'] = False
+                    return                          # not saved: try again next start
+            self._mark_transfer_permanent_done()
+            if changed:
+                logger.info("Music library folder is now marked your permanent library "
+                            "(it was saved as off from before that became the default)")
+        except Exception as e:
+            logger.warning(f"Could not apply the permanent-library default: {e}")
+
+    def _mark_transfer_permanent_done(self):
+        try:
+            conn = self._connect_db()
+            try:
+                conn.execute("INSERT OR IGNORE INTO metadata (key, value) VALUES (?, '1')",
+                             (self._TRANSFER_PERMANENT_FLAG,))
+                conn.commit()
+            finally:
+                conn.close()
+        except Exception as e:
+            logger.debug(f"Could not record the permanent-library default as applied: {e}")
 
     def _connect_db(self) -> sqlite3.Connection:
         """Open a configured SQLite connection for the config DB.
@@ -717,6 +773,11 @@ class ConfigManager:
                 "enabled": False,
                 "profile_id": 1,
                 "refuse_unknown": True,
+                # a real seerr in front of soulsync (#2324): its webhook's
+                # requests are read in full from here, and approvals and
+                # availability go back. empty = the webhook alone
+                "seerr_url": "",
+                "seerr_api_key": "",
             },
             # ai clients over /mcp, with an api key. off by default
             "mcp": {
@@ -736,11 +797,28 @@ class ConfigManager:
                 # the album in its own root folder, so a copy in the library
                 # would be a duplicate; empty = the shared transfer folder.
                 "transfer_path": "",
+                # Lidarr imports every download into its root folder, whatever
+                # the source: SoulSync's files wait in transfer_path (which
+                # Lidarr must read at the same path) and Lidarr takes them at
+                # the end of the batch. Needs transfer_path; off = SoulSync
+                # imports other sources' downloads itself.
+                "import_through_lidarr": False,
                 # Where the Lidarr source copies a track out of Lidarr's import;
                 # empty = soulseek.download_path.
                 "download_path": "",
                 # Seconds to wait for a grabbed album to finish importing.
                 "download_timeout": 21600,
+                # Seconds a grabbed album may sit in Lidarr's queue without a
+                # byte arriving before it is given up (removed from the client,
+                # blocklisted) and the next source tried; 0 = wait out
+                # download_timeout.
+                "stall_timeout": 1800,
+            },
+            # FlareSolverr (or a compatible solver) for the sites behind a
+            # browser check: EXT.to (video Fresh Releases, its search) and the
+            # Beatport scraper when blocked. core.flaresolverr reads it.
+            "flaresolverr": {
+                "url": "http://localhost:8191",
             },
             # Prowlarr — indexer aggregator. Feeds the torrent / usenet
             # download plugins. Not a standalone source.
@@ -781,6 +859,11 @@ class ConfigManager:
                 "password": "",
                 "category": "soulsync",
                 "save_path": "",
+                # #2265: Optional additional named torrent client profiles and
+                # per-library assignments (e.g. audiobooks / 4K Movies -> Deluge).
+                # Any library without an assignment uses the global client above.
+                "clients": [],
+                "library_assignments": {},
                 # qBittorrent only (#2087): start what SoulSync adds even when the
                 # client is set to add torrents stopped, or to stop them once the
                 # metadata is in. Off = the client's own setting decides.
@@ -833,7 +916,20 @@ class ConfigManager:
             },
             "acoustid": {
                 "api_key": "",
+                "user_key": "",
                 "enabled": False  # Disabled by default - requires API key and fpcalc
+            },
+            # #2335: give back to acoustid and musicbrainz. every part is off
+            # until the person turns it on (Settings, Connections, Give back)
+            "giveback": {
+                "acoustid": False,
+                "isrc": False,
+                "releases": False,
+                "musicbrainz_client_id": "",
+                "musicbrainz_client_secret": "",
+                "musicbrainz_auth": {},
+                "musicbrainz_pending": {},
+                "musicbrainz_user": "",
             },
             "lastfm": {
                 "api_key": "",
@@ -986,6 +1082,16 @@ class ConfigManager:
                 "enabled": True,
                 "poll_interval": 30
             },
+            # #2332 holiday music: when christmas songs may play in mixes,
+            # radio and generated playlists. mode is "season" (only between
+            # season_start and season_end, MM-DD), "always" or "never".
+            # write_tag adds a "Holiday" genre to the files (core/holiday_music.py)
+            "holiday_music": {
+                "mode": "season",
+                "season_start": "11-15",
+                "season_end": "01-06",
+                "write_tag": False,
+            },
             "library": {
                 "music_paths": [],
                 # live folder watching (core/library/folder_watch.py): a change
@@ -1000,6 +1106,17 @@ class ConfigManager:
                 "watch_root_modes": {},
                 "watch_max_live_folders": 100000,
                 "music_videos_path": "",
+                # #2332 secondary library (core/library_rules.py): albums a
+                # rule matches are filed in this folder instead of the main
+                # one, so a media server can show it as its own library.
+                # off by default. genres and album_titles are words split on
+                # | or commas; match_holiday uses core/holiday_music.py
+                "secondary_enabled": False,
+                "secondary_path": "",
+                "secondary_name": "Holiday",
+                "secondary_match_holiday": True,
+                "secondary_genres": "",
+                "secondary_album_titles": "",
                 "podcasts_path": default_podcast_path,
                 "audiobooks_path": default_audiobook_path,
                 # extra folders an existing audiobook collection lives in (a
@@ -1294,6 +1411,7 @@ class ConfigManager:
             self.config_data = self._apply_log_level_overrides(config_data)
             # Ensure sensitive values are encrypted at rest (one-time migration)
             self._migrate_encrypt_if_needed()
+            self._migrate_transfer_permanent_on()
             return
 
         if load_error:
@@ -1335,6 +1453,9 @@ class ConfigManager:
         # Try to save defaults to database
         if self._save_to_database(config_data):
             logger.info("Default configuration saved to database")
+            # a new install starts on today's defaults: whatever it later
+            # saves is its own choice, never the old default to correct
+            self._mark_transfer_permanent_done()
         else:
             logger.warning("Could not save defaults to database - using in-memory config")
 
@@ -1515,6 +1636,20 @@ class ConfigManager:
             config = config[k]
 
         config[keys[-1]] = value
+        self._save_config()
+
+    def clear_secret(self, key: str) -> None:
+        """Blank a stored secret on purpose: a disconnect or unlink. ``set()``
+        reads an empty secret as "keep the existing one", so it can't."""
+        keys = key.split('.')
+        config = self.config_data
+        for k in keys[:-1]:
+            if not isinstance(config.get(k), dict):
+                return
+            config = config[k]
+        if config.get(keys[-1]) in (None, ''):
+            return
+        config[keys[-1]] = ''
         self._save_config()
 
     def resolve_secret(self, key: str, posted: Any) -> str:
