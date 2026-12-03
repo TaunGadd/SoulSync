@@ -2078,7 +2078,7 @@ function npv2SetG(name, value) {
 }
 
 function npv2AudioEl() {
-    try { return document.getElementById('audio-player') || null; } catch (e) { return null; }
+    try { return (typeof audioPlayer !== 'undefined' && audioPlayer) || document.getElementById('audio-player') || null; } catch (e) { return null; }
 }
 
 function npv2IsPlaying() {
@@ -2997,6 +2997,7 @@ function npv2SetSpeed(v, opts) {
     npv2Set('speed', String(NPV2.speed));
     const els = [npv2AudioEl()];
     try { els.push(document.getElementById('audio-player-xfade')); } catch (e) {}
+    try { if (typeof npXfadeAudio !== 'undefined' && npXfadeAudio) els.push(npXfadeAudio); } catch (e) {}
     els.forEach((el) => { if (el) { try { el.playbackRate = NPV2.speed; } catch (e2) {} } });
     try {
         const btn = document.getElementById('np-v2-speed-btn');

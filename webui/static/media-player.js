@@ -83,6 +83,32 @@ function initializeMediaPlayer() {
     npRestoreQueue();
 }
 
+// Select the PCM reader for AIFF and WAV fallback; retain native playback otherwise.
+function npSelectPlaybackEngine(usePcm) {
+    const native = document.getElementById('audio-player');
+    const old = audioPlayer;
+    const volume = old ? old.volume : 1;
+    const loop = old ? old.loop : false;
+    const playbackRate = old ? old.playbackRate : 1;
+    if (old) { old.pause(); old.src = ''; }
+    if (old instanceof SoulSyncAiff.Player) old.dispose();
+    if (!usePcm) { audioPlayer = native; audioPlayer.volume = volume; audioPlayer.loop = loop; audioPlayer.playbackRate = playbackRate || 1; return; }
+    if (!npAudioContext) npAudioContext = new (window.AudioContext || window.webkitAudioContext)();
+    // Share the analyser when available so the visualizer sees PCM playback.
+    audioPlayer = new SoulSyncAiff.Player(npAudioContext, npAnalyser || npAudioContext.destination);
+    audioPlayer.volume = volume;
+    audioPlayer.loop = loop;
+    audioPlayer.playbackRate = playbackRate || 1;
+    for (const [type, fn] of [
+        ['timeupdate', updateAudioProgress], ['timeupdate', npCrossfadeTick],
+        ['timeupdate', npThrottledPositionState], ['timeupdate', npMaybeSendNowPlaying],
+        ['timeupdate', npMaybeLogPlay], ['timeupdate', npMaybeMarkScrobbleEligible],
+        ['ended', onAudioEnded], ['error', onAudioError], ['loadstart', onAudioLoadStart],
+        ['canplay', onAudioCanPlay], ['play', npEnsureAudioContextRunning]
+    ]) audioPlayer.addEventListener(type, fn);
+    if (typeof npv2LoopTick === 'function') audioPlayer.addEventListener('timeupdate', npv2LoopTick);
+}
+
 function toggleMediaPlayerExpansion() {
     // No-op: controls are always visible in the new layout.
     // Kept for backward compatibility with any callers.
@@ -801,6 +827,9 @@ async function startAudioPlayback(isCurrent = () => true, signal, handoff = null
         const audioUrl = `/stream/audio?t=${new Date().getTime()}`;
         console.log(`🎵 Loading audio from: ${audioUrl}`);
 
+        const useAiff = !!(currentTrack && /\.(aif|aiff)$/i.test(currentTrack.filename || ''));
+        npSelectPlaybackEngine(useAiff);
+
         // Clear any existing source first
         audioPlayer.pause();
         audioPlayer.currentTime = 0;
@@ -811,46 +840,60 @@ async function startAudioPlayback(isCurrent = () => true, signal, handoff = null
         audioPlayer.load(); // Force reload
 
         // Wait for audio to be ready with promise-based approach
-        await new Promise((resolve, reject) => {
+        const waitForAudio = () => new Promise((resolve, reject) => {
+            const player = audioPlayer;
             const timeout = setTimeout(() => {
                 cleanup();
+                if (player instanceof SoulSyncAiff.Player) player.src = '';
                 reject(new Error('Audio loading timeout'));
-            }, 15000); // 15-second timeout
+            }, player instanceof SoulSyncAiff.Player ? 120000 : 15000);
 
             const cleanup = () => {
                 clearTimeout(timeout);
-                audioPlayer.removeEventListener('canplay', onCanPlay);
-                audioPlayer.removeEventListener('error', onError);
+                player.removeEventListener('canplay', onCanPlay);
+                player.removeEventListener('error', onError);
                 signal?.removeEventListener('abort', onAbort);
             };
             const onAbort = () => { cleanup(); reject(new Error('Playback superseded')); };
             const onCanPlay = () => {
                 cleanup();
                 clearTimeout(timeout);
-                audioPlayer.removeEventListener('canplay', onCanPlay);
-                audioPlayer.removeEventListener('error', onError);
+                player.removeEventListener('canplay', onCanPlay);
+                player.removeEventListener('error', onError);
                 resolve();
             };
 
             const onError = (event) => {
                 cleanup();
                 clearTimeout(timeout);
-                audioPlayer.removeEventListener('canplay', onCanPlay);
-                audioPlayer.removeEventListener('error', onError);
+                player.removeEventListener('canplay', onCanPlay);
+                player.removeEventListener('error', onError);
                 const error = event.target.error || new Error('Audio loading failed');
                 reject(error);
             };
 
             signal?.addEventListener('abort', onAbort, { once: true });
             if (signal?.aborted || !isCurrent()) { onAbort(); return; }
-            audioPlayer.addEventListener('canplay', onCanPlay);
-            audioPlayer.addEventListener('error', onError);
+            player.addEventListener('canplay', onCanPlay);
+            player.addEventListener('error', onError);
 
             // If already ready, resolve immediately
-            if (audioPlayer.readyState >= 3) { // HAVE_FUTURE_DATA
+            if (player.readyState >= 3) { // HAVE_FUTURE_DATA
                 onCanPlay();
             }
         });
+        try {
+            await waitForAudio();
+        } catch (error) {
+            // Some browsers reject particular WAV PCM variants. Read the
+            // original samples in Web Audio when the native decoder refuses.
+            const isWav = currentTrack && /\.(wav|wave)$/i.test(currentTrack.filename || '');
+            if (!isWav || ![3, 4].includes(error.code) || !isCurrent() || signal?.aborted) throw error;
+            npSelectPlaybackEngine(true);
+            audioPlayer.src = audioUrl;
+            audioPlayer.load();
+            await waitForAudio();
+        }
 
         console.log('✅ Audio loaded and ready for playback');
 
@@ -2374,6 +2417,17 @@ let npXfadeMainVol = null;   // main-player volume to restore if a crossfade is 
 // keeps playing until the main player is at the same spot, so the handoff is
 // heard as nothing at all instead of the song starting over.
 let npXfadeHandoff = null;
+let npXfadePreload = null;
+
+function npPrepareAiffCrossfade(next, url) {
+    if (npXfadePreload && npXfadePreload.path === next.file_path && npXfadePreload.id === next.id) return;
+    if (npXfadePreload) npXfadePreload.audio.dispose();
+    if (!npAudioContext) npAudioContext = new (window.AudioContext || window.webkitAudioContext)();
+    const audio = new SoulSyncAiff.Player(npAudioContext, npAnalyser || npAudioContext.destination);
+    audio.volume = 0;
+    audio.src = url;
+    npXfadePreload = { path: next.file_path, id: next.id, audio, ready: audio.load() };
+}
 
 function npStopHandoff(xa) {
     if (!xa) return;
@@ -2381,6 +2435,7 @@ function npStopHandoff(xa) {
     try { xa.pause(); } catch (_) {}
     xa.src = '';
     xa.volume = 0;
+    if (xa instanceof SoulSyncAiff.Player) xa.dispose();
 }
 
 // Abort an in-flight crossfade (manual skip / stop during the fade). Restores
@@ -2388,7 +2443,8 @@ function npStopHandoff(xa) {
 // call when no crossfade is active (no-op).
 function npCancelCrossfade() {
     if (npXfadeTimer) { clearInterval(npXfadeTimer); npXfadeTimer = null; }
-    if (npXfadeAudio) { try { npXfadeAudio.pause(); } catch (_) {} npXfadeAudio.src = ''; npXfadeAudio.volume = 0; npXfadeAudio = null; }
+    if (npXfadePreload) { npXfadePreload.audio.dispose(); npXfadePreload = null; }
+    if (npXfadeAudio) { try { npXfadeAudio.pause(); } catch (_) {} npXfadeAudio.src = ''; npXfadeAudio.volume = 0; if (npXfadeAudio instanceof SoulSyncAiff.Player) npXfadeAudio.dispose(); npXfadeAudio = null; }
     // A skip while the main player was still catching up: the handed-off
     // audio would otherwise play on underneath the new track.
     if (npXfadeHandoff) npStopHandoff(npXfadeHandoff);
@@ -2400,7 +2456,11 @@ function npCancelCrossfade() {
 }
 
 function npCrossfadeTick() {
-    if (!npCrossfadeOn || npXfadeActive || npRepeatMode === 'one') return;
+    if (!npCrossfadeOn || npRepeatMode === 'one') {
+        if (npXfadePreload) { npXfadePreload.audio.dispose(); npXfadePreload = null; }
+        return;
+    }
+    if (npXfadeActive) return;
     // "Sleep at end of track" means stop at the end of THIS track — don't
     // start fading the next one in underneath the sleep.
     if (typeof npSleepEndOfTrack !== 'undefined' && npSleepEndOfTrack) return;
@@ -2411,20 +2471,33 @@ function npCrossfadeTick() {
     if (!audioPlayer || !audioPlayer.duration || !isFinite(audioPlayer.duration)) return;
     const remaining = audioPlayer.duration - audioPlayer.currentTime;
     const xfSecs = npCrossfadeSeconds();
-    if (xfSecs <= 0 || remaining > xfSecs || remaining <= 0.2) return;
+    if (xfSecs <= 0 || remaining <= 0.2) return;
 
     // Determine the sequential next track (crossfade never shuffles — see bail
     // above; repeat-all's wrap is also a hard cut, next is undefined at tail).
     const nextIdx = npQueueIndex + 1;
     const next = npQueue[nextIdx];
+    if (npXfadePreload && (!next || next.file_path !== npXfadePreload.path || next.id !== npXfadePreload.id)) {
+        npXfadePreload.audio.dispose(); npXfadePreload = null;
+    }
     if (!next || !next.is_library || !next.file_path) return; // only library→library
+
+    if (/\.(aif|aiff)$/i.test(next.file_path) && remaining <= xfSecs + 30) {
+        const tid = next.id ? `&track_id=${encodeURIComponent(next.id)}` : '';
+        npPrepareAiffCrossfade(next, `/stream/library-audio?path=${encodeURIComponent(next.file_path)}${tid}&t=${Date.now()}`);
+    }
+    if (remaining > xfSecs) return;
 
     npStartCrossfade(nextIdx, next);
 }
 
-function npStartCrossfade(nextIdx, next) {
+async function npStartCrossfade(nextIdx, next) {
     npXfadeActive = true;
-    const xa = document.getElementById('audio-player-xfade');
+    const isAiff = /\.(aif|aiff)$/i.test(next.file_path || '');
+    if (isAiff && !npAudioContext) npAudioContext = new (window.AudioContext || window.webkitAudioContext)();
+    const preload = isAiff && npXfadePreload && npXfadePreload.path === next.file_path && npXfadePreload.id === next.id ? npXfadePreload : null;
+    if (preload) npXfadePreload = null;
+    const xa = isAiff ? (preload ? preload.audio : new SoulSyncAiff.Player(npAudioContext, npAnalyser || npAudioContext.destination)) : document.getElementById('audio-player-xfade');
     if (!xa) { npXfadeActive = false; return; }
     npXfadeAudio = xa;
 
@@ -2433,8 +2506,20 @@ function npStartCrossfade(nextIdx, next) {
     // Pass the server song id so a streamed (un-mounted) Navidrome track can
     // crossfade-preload via the server stream API too (#809).
     const _xfTid = next.id ? `&track_id=${encodeURIComponent(next.id)}` : '';
-    xa.src = `/stream/library-audio?path=${encodeURIComponent(next.file_path)}${_xfTid}&t=${Date.now()}`;
+    if (!preload) xa.src = `/stream/library-audio?path=${encodeURIComponent(next.file_path)}${_xfTid}&t=${Date.now()}`;
     xa.volume = 0;
+    xa.playbackRate = audioPlayer.playbackRate || 1;
+    if (isAiff) {
+        await (preload ? preload.ready : xa.load());
+        if (!npXfadeActive || npXfadeAudio !== xa || xa.error) {
+            xa.dispose();
+            if (npXfadeAudio === xa) {
+                npXfadeActive = false; npXfadeAudio = null; npXfadeMainVol = null;
+                if (audioPlayer && audioPlayer.ended) onAudioEnded();
+            }
+            return;
+        }
+    }
     xa.play().then(() => {
         const fadeMs = npCrossfadeSeconds() * 1000;
         const step = 60; // ms between volume steps
@@ -2460,6 +2545,8 @@ function npStartCrossfade(nextIdx, next) {
         npXfadeActive = false;
         npXfadeAudio = null;
         npXfadeMainVol = null;
+        if (xa instanceof SoulSyncAiff.Player) xa.dispose();
+        if (audioPlayer && audioPlayer.ended) onAudioEnded();
     });
 }
 
@@ -3517,12 +3604,16 @@ function npInitVisualizer() {
             npAudioContext = new (window.AudioContext || window.webkitAudioContext)();
         }
         if (!npMediaSource) {
-            npMediaSource = npAudioContext.createMediaElementSource(audioPlayer);
+            npMediaSource = npAudioContext.createMediaElementSource(document.getElementById('audio-player'));
             npAnalyser = npAudioContext.createAnalyser();
             npAnalyser.fftSize = 64;
             npAnalyser.smoothingTimeConstant = 0.8;
             npMediaSource.connect(npAnalyser);
             npAnalyser.connect(npAudioContext.destination);
+        }
+        if (audioPlayer instanceof SoulSyncAiff.Player) {
+            audioPlayer.gain.disconnect();
+            audioPlayer.gain.connect(npAnalyser);
         }
         npVizInitialized = true;
         // Freshly created contexts start suspended — resume so the rerouted

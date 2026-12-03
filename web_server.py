@@ -12680,7 +12680,8 @@ def stream_status():
 
 _AUDIO_MIME_TYPES = {
     '.mp3': 'audio/mpeg', '.flac': 'audio/flac', '.ogg': 'audio/ogg',
-    '.aac': 'audio/aac', '.m4a': 'audio/mp4', '.wav': 'audio/wav',
+    '.aac': 'audio/aac', '.m4a': 'audio/mp4', '.wav': 'audio/wav', '.wave': 'audio/wav',
+    '.aif': 'audio/aiff', '.aiff': 'audio/aiff',
     '.opus': 'audio/ogg', '.webm': 'audio/webm', '.wma': 'audio/x-ms-wma',
 }
 
