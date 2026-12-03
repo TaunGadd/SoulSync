@@ -16,13 +16,27 @@
  * engine is tested with fakes and nothing here knows about react.
  */
 
+import type { LevelPrefs, Loudness, VideoLoudness } from './loudness';
 import type { Queue } from './queue';
 import type { Tracks, TrackPrefs } from './tracks';
 import type { Chapter, ItemType, MediaKind, Part, PlayItem, RepeatMode } from './types';
 import type { Cue } from './vtt';
 
+import {
+  getCrossfadeSeconds,
+  prefetchUpcomingTracks,
+  shouldCrossfade,
+  startEqualPowerCrossfade,
+} from './crossfade';
+import {
+  DEFAULT_LEVEL_PREFS,
+  dbToLinear,
+  inAlbumContext,
+  songLevelDb,
+  videoLevelDb,
+} from './loudness';
 import * as Q from './queue';
-import { bookTime, locate, nextChapterStart, previousChapterStart } from './timeline';
+import { bookTime, creditsStart, locate, nextChapterStart, previousChapterStart } from './timeline';
 import { pickAudio, pickSubtitle } from './tracks';
 import { LONG_FORM, MEDIA_KIND } from './types';
 import { parseVtt } from './vtt';
@@ -73,6 +87,8 @@ export interface Playable {
   parts?: Part[];
   chapters?: Chapter[];
   verdict?: Verdict | null;
+  /** how loud it is, for volume levelling: a song's gains, or a video's measurement */
+  loudness?: Loudness | VideoLoudness | null;
 }
 
 export interface SavedPosition {
@@ -87,6 +103,8 @@ export interface EngineDeps {
   tracks: (item: PlayItem) => Promise<Tracks>;
   /** a text subtitle as WebVTT */
   subtitle: (item: PlayItem, id: string) => Promise<string>;
+  /** save this profile's delay for one subtitle file on the server (the app reads it too) */
+  saveSubtitleDelay?: (item: PlayItem, id: string, ms: number) => Promise<void>;
   progress: (item: PlayItem) => Promise<SavedPosition | null>;
   /**
    * where a converted stream with copied video really starts if asked for
@@ -96,10 +114,25 @@ export interface EngineDeps {
   save: (item: PlayItem, position: number, duration: number | null, finished: boolean) => void;
   /** a movie or episode is into its credits: mark it watched (library + media server) */
   watched?: (item: PlayItem) => void;
+  /**
+   * a song has really been listened to (ten seconds in): it goes into the
+   * listening history. resolves to the play's id, or null when it wasn't
+   * recorded (a private session, a failed request).
+   */
+  listened?: (item: PlayItem, duration: number | null) => Promise<number | null>;
+  /** that play has counted (half the song or four minutes): it may be scrobbled */
+  counted?: (playId: number) => void;
   store: { get: (key: string) => string | null; set: (key: string, value: string) => void };
   now: () => number;
   /** amplify an element past full volume (a web audio gain); absent: no boost */
   boost?: (el: HTMLMediaElement, gain: number) => void;
+  /**
+   * volume levelling through web audio (linear gain; ``instant`` at a song's
+   * start, a glide otherwise). false: it can't be, the element's volume levels
+   */
+  level?: (el: HTMLMediaElement, linear: number, instant: boolean) => boolean;
+  /** level a crossfade's outgoing copy (a boost); returns its release, or null */
+  levelDetached?: (el: HTMLMediaElement, linear: number) => (() => void) | null;
   /** what's playing as sound, for visuals that follow it; absent or null: none */
   analyser?: (el: HTMLMediaElement) => AnalyserNode | null;
   /** the lock screen / media keys (navigator.mediaSession), when there is one */
@@ -158,6 +191,14 @@ export interface PlayerState {
   stillWatching: boolean;
   /** a video plays on into the next (the profile's setting) */
   autoplayNext: boolean;
+  /** volume levelling on what's playing: dB, and what it's from (null: not levelled) */
+  level: LevelInfo | null;
+}
+
+/** what levelling did to the item playing (stats for nerds, the settings page) */
+export interface LevelInfo {
+  db: number;
+  basis: 'track' | 'album' | 'estimate' | 'video';
 }
 
 /** this many videos in a row with nobody touching anything, then ask before the next */
@@ -165,6 +206,9 @@ export const STILL_WATCHING_AFTER = 3;
 
 /** a movie or episode counts as watched this far through (into the credits, like plex) */
 export const WATCHED_AT = 0.92;
+/** seconds of a song heard before it is a play, and before the play counts */
+const LISTENED_AFTER = 10;
+const COUNTED_AFTER = 240;
 
 /** the audio track, and a picture subtitle drawn in by the converter */
 export interface TrackPick {
@@ -205,6 +249,8 @@ export interface PlayOptions {
 }
 
 const SAVE_EVERY_MS = 10_000;
+/** how long a seek past a converted stream's buffer waits for the next one */
+const RESTART_SETTLE_MS = 350;
 /** within this of the start, there's nothing worth resuming */
 const RESUME_MIN = 15;
 
@@ -218,6 +264,10 @@ export class PlayerEngine {
   private readonly media: Partial<Record<MediaKind, HTMLMediaElement>> = {};
   private loadToken = 0;
   private partIndex = 0;
+  /** the load whose src the elements hold: events from an older src are ignored */
+  private armedToken = 0;
+  /** bumped per part load, so of two quick seeks on a converted stream the last one wins */
+  private partSeq = 0;
   private playable: Playable | null = null;
   private saveTimer: unknown = null;
   private lastSaved = -1;
@@ -264,6 +314,7 @@ export class PlayerEngine {
       watchedKey: null,
       stillWatching: false,
       autoplayNext: true,
+      level: null,
     };
     this.bindMediaSession();
   }
@@ -323,7 +374,7 @@ export class PlayerEngine {
   jump(index: number) {
     this.saveNow();
     this.set({ queue: Q.goTo(this.state.queue, index) });
-    void this.load();
+    void this.load({ live: this.state.live });
   }
 
   next() {
@@ -387,13 +438,24 @@ export class PlayerEngine {
   seek(to: number) {
     const el = this.active();
     if (!el || !this.state.item) return;
+    // still loading: there's no source yet, and the element holds the last item's
+    if (!this.playable || this.state.status === 'loading') return;
     const target = Math.max(0, Math.min(to, this.state.duration || to));
     const { index, offset } = locate(this.state.parts, target);
     if (this.playable?.transcode) {
       // a converted stream seeks inside what's arrived; past it, a new one starts there
       const inside = target >= this.streamOffset && target <= this.state.buffered;
       if (inside) el.currentTime = target - this.streamOffset;
-      else void this.loadPart(0, target, !el.paused);
+      else {
+        // past it: a new stream. held arrow keys send a burst of these, and each
+        // one started a transcode on the server; only the settled one does now
+        if (this.pendingRestart) clearTimeout(this.pendingRestart);
+        const play = !el.paused;
+        this.pendingRestart = setTimeout(() => {
+          this.pendingRestart = null;
+          void this.loadPart(0, target, play);
+        }, RESTART_SETTLE_MS);
+      }
     } else if (this.state.parts.length > 1 && index !== this.partIndex) {
       void this.loadPart(index, offset, !el.paused);
     } else {
@@ -418,7 +480,7 @@ export class PlayerEngine {
 
   setVolume(volume: number) {
     const v = clampVolume(volume);
-    for (const el of Object.values(this.media)) if (el) this.applyVolume(el, v);
+    for (const el of Object.values(this.media)) if (el) this.applyVolume(el, v, false);
     this.deps.store.set('volume', String(v));
     this.set({ volume: v });
     // turning it up is turning it on
@@ -431,16 +493,93 @@ export class PlayerEngine {
     return el && this.deps.analyser ? this.deps.analyser(el) : null;
   }
 
-  /** an element at ``v``: up to full on the element, past it through the boost */
-  private applyVolume(el: HTMLMediaElement, v: number) {
-    el.volume = Math.min(1, v);
+  /**
+   * an element at ``v``: up to full on the element, past it through the
+   * boost, and the item's levelling on its own gain (a glide unless
+   * ``instant``). without web audio, levelling turns the element down.
+   */
+  private applyVolume(el: HTMLMediaElement, v: number, instant = true) {
+    const lin = this.levelFor(el);
+    let viaGraph = false;
+    if (this.deps.level && (lin !== 1 || this.levelled.has(el))) {
+      viaGraph = this.deps.level(el, lin, instant);
+      if (viaGraph) this.levelled.add(el);
+    }
+    this.elementLevel.set(el, viaGraph ? 1 : Math.min(1, lin));
+    el.volume = this.elementVolume(el, v);
     if (v > 1 || this.boosted.has(el)) {
       this.deps.boost?.(el, Math.max(1, v));
       this.boosted.add(el);
     }
   }
 
+  /** the element's own volume for ``v``: levelling's share rides on it without web audio */
+  private elementVolume(el: HTMLMediaElement, v = this.state.volume) {
+    return Math.min(1, v) * (this.elementLevel.get(el) ?? 1);
+  }
+
+  private levelFor(el: HTMLMediaElement) {
+    return this.state.kind && this.media[this.state.kind] === el ? this.levelLinear : 1;
+  }
+
   private readonly boosted = new Set<HTMLMediaElement>();
+  private readonly levelled = new Set<HTMLMediaElement>();
+  private readonly elementLevel = new Map<HTMLMediaElement, number>();
+
+  // ── volume levelling ─────────────────────────────────────────────────
+
+  private levelPrefs: LevelPrefs = DEFAULT_LEVEL_PREFS;
+  private levelLinear = 1;
+  /** whether the item playing is part of its album, decided once when it loads */
+  private albumContext = false;
+
+  /** the profile's levelling settings; what's playing glides to its new level */
+  configureLevelling(next: Partial<LevelPrefs>) {
+    const prefs = { ...this.levelPrefs, ...next };
+    if (JSON.stringify(prefs) === JSON.stringify(this.levelPrefs)) return;
+    this.levelPrefs = prefs;
+    this.updateLevel(false);
+  }
+
+  getLevelPrefs(): LevelPrefs {
+    return this.levelPrefs;
+  }
+
+  /** work out the playing item's level and put it on its element */
+  private updateLevel(instant: boolean) {
+    const info = this.computeLevel();
+    this.levelLinear = info ? dbToLinear(info.db) : 1;
+    if (JSON.stringify(info) !== JSON.stringify(this.state.level)) this.set({ level: info });
+    const el = this.state.kind ? this.media[this.state.kind] : undefined;
+    if (el) this.applyVolume(el, this.state.volume, instant);
+  }
+
+  private computeLevel(): LevelInfo | null {
+    const item = this.state.item;
+    const loud = this.playable?.loudness ?? null;
+    if (!item) return null;
+    const prefs = this.levelPrefs;
+    if (item.type === 'track') {
+      if (prefs.mode === 'off') return null;
+      const song = loud as Loudness | null;
+      const db = songLevelDb(song, prefs, this.albumContext);
+      const albumWanted = prefs.mode === 'album' || (prefs.mode === 'smart' && this.albumContext);
+      const hasAlbum = typeof song?.album_gain === 'number';
+      const hasTrack = typeof song?.track_gain === 'number';
+      const basis: LevelInfo['basis'] =
+        !hasAlbum && !hasTrack
+          ? 'estimate'
+          : (albumWanted && hasAlbum) || (!hasTrack && hasAlbum)
+            ? 'album'
+            : 'track';
+      return { db, basis };
+    }
+    if (MEDIA_KIND[item.type] === 'video' && item.type !== 'commercial') {
+      const db = videoLevelDb(loud as VideoLoudness | null, prefs, this.state.audioTrack);
+      return db === 0 ? null : { db, basis: 'video' };
+    }
+    return null;
+  }
 
   /** audio sync for this video: kept for it, applied at the same spot (through the converter) */
   setAudioDelay(ms: number) {
@@ -493,6 +632,8 @@ export class PlayerEngine {
     const reload = burn !== this.pick.burn;
     this.pick = { ...this.pick, burn };
     this.set({ subtitle: pick?.id ?? null, cues: [] });
+    const saved = this.delayFor(pick?.id ?? null);
+    if (saved !== null) this.set({ subtitleDelay: saved });
     if (reload)
       void this.load({ startAt: this.state.position, live: this.state.live, keepTracks: true });
     if (pick?.kind === 'text') void this.loadCues(pick.id);
@@ -513,13 +654,39 @@ export class PlayerEngine {
     }
   }
 
-  /** subtitle sync: the player draws them, so it's only a shift of its own clock. kept for the title */
+  /**
+   * subtitle sync: the player draws them, so it's only a shift of its own
+   * clock. saved on the server per subtitle file and profile (the app and
+   * every browser get it), with the title's browser copy as a fallback
+   */
   setSubtitleDelay(ms: number) {
     const item = this.state.item;
     if (!item) return;
     const delay = Math.max(-30_000, Math.min(30_000, Math.round(ms)));
     this.deps.store.set(`subdelay:${item.type}:${item.id}`, String(delay));
     this.set({ subtitleDelay: delay });
+    const sub = this.state.subtitle;
+    const track = this.state.tracks?.subtitles.find((t) => t.id === sub);
+    if (track) track.delay_ms = delay;
+    if (sub && this.deps.saveSubtitleDelay) {
+      if (this.delaySave) clearTimeout(this.delaySave);
+      const save = this.deps.saveSubtitleDelay;
+      // a run of nudges is one save
+      this.delaySave = setTimeout(() => {
+        this.delaySave = null;
+        void save(item, sub, delay).catch(() => undefined);
+      }, 600);
+    }
+  }
+
+  private delaySave: ReturnType<typeof setTimeout> | null = null;
+  /** a converted stream's restart waiting for a burst of seeks to settle */
+  private pendingRestart: ReturnType<typeof setTimeout> | null = null;
+
+  /** the delay saved for this subtitle file, when the server has one */
+  private delayFor(id: string | null): number | null {
+    const t = id ? this.state.tracks?.subtitles.find((x) => x.id === id) : null;
+    return t && typeof t.delay_ms === 'number' ? t.delay_ms : null;
   }
 
   /**
@@ -560,9 +727,11 @@ export class PlayerEngine {
   }
 
   /** everything off: save where it was, empty the queue */
-  stop() {
-    this.saveNow();
+  stop(options: { save?: boolean } = {}) {
+    if (options.save !== false) this.saveNow();
     this.loadToken++;
+    this.cancelCrossfade?.();
+    this.cancelCrossfade = null;
     for (const el of Object.values(this.media)) {
       if (!el) continue;
       el.pause();
@@ -621,11 +790,14 @@ export class PlayerEngine {
       return;
     }
     const kind = MEDIA_KIND[item.type];
-    // the other element stops: one thing plays at a time
-    for (const [k, el] of Object.entries(this.media))
-      if (el && k !== kind) {
-        el.pause();
-      }
+    // the item that was playing keeps where it got to
+    if (!options.keepTracks) this.saveNow();
+    this.stopSaving();
+    // everything stops while the next one loads: one thing plays at a time,
+    // and the old file must not keep playing (and ending, and saving) under
+    // the new item's name. a crossfade's tail plays on its own clone
+    for (const el of Object.values(this.media)) el?.pause();
+    this.playable = null;
     this.lastSaved = -1;
     this.set({
       item,
@@ -646,7 +818,12 @@ export class PlayerEngine {
         ? {}
         : { tracks: null, audioTrack: 0, subtitle: null, cues: [], subtitleLoading: false }),
       rate: this.isLongForm(item) ? this.rateFor(item.type) : 1,
+      // a new play of the same title can count as watched again
+      ...(options.keepTracks ? {} : { watchedKey: null }),
     });
+    // a new play is a new listen (the same song again counts again)
+    if (!options.keepTracks)
+      this.listen = { run: this.listen.run + 1, logged: false, counted: false, id: null };
     this.setPhase('locating');
     const key = `${item.type}:${item.id}:${item.part ?? ''}`;
     if (!options.keepTracks || this.tracksFor !== key) {
@@ -675,6 +852,8 @@ export class PlayerEngine {
           burn: sub?.kind === 'image' && !sub.external ? Number(sub.id.slice(1)) : null,
         };
         this.set({ tracks, audioTrack: audio, subtitle });
+        const saved = this.delayFor(subtitle);
+        if (saved !== null) this.set({ subtitleDelay: saved });
         if (sub?.kind === 'text') void this.loadCues(sub.id);
       }
     }
@@ -715,6 +894,14 @@ export class PlayerEngine {
       return;
     }
     this.playable = playable;
+    // levelling: album or track decided now, for the whole song (a queue
+    // edit mid-song never makes it jump); put on before a sound plays
+    this.albumContext = item.type === 'track' && inAlbumContext(this.state.queue);
+    {
+      const info = this.computeLevel();
+      this.levelLinear = info ? dbToLinear(info.db) : 1;
+      this.set({ level: info });
+    }
     const parts = playable.parts?.length
       ? playable.parts
       : [{ index: 0, start: 0, duration: playable.duration ?? 0 }];
@@ -725,7 +912,12 @@ export class PlayerEngine {
       (saved && !saved.finished && saved.position > RESUME_MIN ? saved.position : 0);
     this.set({
       parts: playable.parts ?? [],
-      chapters: playable.chapters ?? [],
+      // a book's chapters come with it; a video's are read off the file with its tracks
+      chapters: playable.chapters?.length
+        ? playable.chapters
+        : kind === 'video'
+          ? (this.state.tracks?.chapters ?? [])
+          : [],
       verdict: playable.verdict ?? null,
       duration,
       position: start,
@@ -752,6 +944,7 @@ export class PlayerEngine {
     const el = this.element(this.state.kind);
     this.partIndex = index;
     const multi = (playable.parts?.length ?? 0) > 1;
+    const seq = ++this.partSeq;
     this.applyVolume(el, this.state.volume);
     el.muted = this.state.muted;
     if (playable.transcode) {
@@ -765,12 +958,14 @@ export class PlayerEngine {
         } catch {
           /* unanswered: start where asked; the clock may be off by a keyframe */
         }
-        if (token !== this.loadToken) return;
+        if (token !== this.loadToken || seq !== this.partSeq) return;
       }
+      this.armedToken = token;
       this.streamOffset = start;
       this.pendingSeek = null;
       el.src = withParam(playable.url, 't', seek > 0 ? seek.toFixed(2) : null);
     } else {
+      this.armedToken = token;
       this.streamOffset = 0;
       const src = multi ? withPart(playable.url, index) : playable.url;
       if (el.getAttribute('src') !== src) {
@@ -793,7 +988,8 @@ export class PlayerEngine {
   // ── the element's own events ─────────────────────────────────────────
 
   private bind(el: HTMLMediaElement, kind: MediaKind) {
-    const mine = () => this.state.kind === kind;
+    // this element's kind is playing, and its src is the current load's
+    const mine = () => this.state.kind === kind && this.armedToken === this.loadToken;
     el.addEventListener('loadedmetadata', () => {
       if (!mine()) return;
       if (this.pendingSeek !== null) {
@@ -813,7 +1009,9 @@ export class PlayerEngine {
         this.streamOffset + bookTime(this.state.parts, this.partIndex, el.currentTime);
       this.set({ position });
       this.checkWatched(position);
+      this.checkListened(el.currentTime);
       this.checkSleep();
+      this.checkCrossfadeAndPrefetch(el, position);
       this.updatePositionState();
     });
     el.addEventListener('progress', () => {
@@ -878,12 +1076,56 @@ export class PlayerEngine {
     });
   }
 
-  /** once per play: into the credits of a movie or episode, it's watched */
+  /** once per play: into the credits of a movie or episode, it's watched (guide/live only marks movies) */
+  /**
+   * a song played here is a play: it goes into the listening history ten
+   * seconds in, and counts for scrobbling at half its length or four
+   * minutes, the same two marks the old web player used. /player sent
+   * neither, so nothing heard here reached stats, Last.fm, ListenBrainz or
+   * the recommendations built from what you play.
+   *
+   * by the element's own clock, not the position: a song joined mid-way on a
+   * music channel is listened to from where it was joined.
+   */
+  private checkListened(heard: number) {
+    const item = this.state.item;
+    if (!item || item.type !== 'track' || !this.deps.listened) return;
+    if (!Number.isFinite(heard)) return;
+    const listen = this.listen;
+    if (!listen.logged && heard >= LISTENED_AFTER) {
+      listen.logged = true; // first, so a slow request can't fire twice
+      const run = listen.run;
+      this.deps
+        .listened(item, this.state.duration ?? item.duration ?? null)
+        .then((id) => {
+          // a late answer for a song already skipped must not claim this one
+          if (this.listen.run === run) this.listen.id = id;
+        })
+        .catch(() => {});
+    }
+    if (listen.id !== null && !listen.counted) {
+      const duration = this.state.duration ?? item.duration ?? 0;
+      const mark = duration > 0 ? Math.min(duration / 2, COUNTED_AFTER) : COUNTED_AFTER;
+      if (heard >= mark) {
+        listen.counted = true;
+        this.deps.counted?.(listen.id);
+      }
+    }
+  }
+
   private checkWatched(position: number) {
     const item = this.state.item;
     const duration = this.state.duration;
     if (!item || (item.type !== 'movie' && item.type !== 'episode')) return;
-    if (!duration || position < duration * WATCHED_AT) return;
+    if (this.state.live && item.type !== 'movie') return;
+    if (!duration) return;
+    // the credits starting counts as watched, when a marker says where they start
+    const credits = creditsStart(this.state.tracks?.markers);
+    const mark =
+      credits !== null && credits > duration * 0.5
+        ? Math.min(credits, duration * WATCHED_AT)
+        : duration * WATCHED_AT;
+    if (position < mark) return;
     const key = `${item.type}:${item.id}`;
     if (this.state.watchedKey === key) return;
     this.set({ watchedKey: key });
@@ -898,10 +1140,20 @@ export class PlayerEngine {
   /** a person picked what plays next: the count starts over, any question is answered */
   private chosen() {
     this.autoRun = 0;
+    // a person picked something: an old song still fading out stops
+    this.cancelCrossfade?.();
+    this.cancelCrossfade = null;
     if (this.state.stillWatching) this.set({ stillWatching: false });
   }
 
   private autoRun = 0;
+  /** this play of a song, for the listening history (checkListened) */
+  private listen: { run: number; logged: boolean; counted: boolean; id: number | null } = {
+    run: 0,
+    logged: false,
+    counted: false,
+    id: null,
+  };
 
   /** the profile's playback settings (player settings): a video plays on into the next, and when to ask */
   private prefsAuto = { autoplayNext: true, stillWatchingAfter: STILL_WATCHING_AFTER };
@@ -917,7 +1169,17 @@ export class PlayerEngine {
     this.chosen();
     if (to === null) return;
     this.set({ queue: Q.goTo(this.state.queue, to) });
-    void this.load();
+    void this.load({ live: this.state.live });
+  }
+
+  /**
+   * the credits' up-next ran out: on to the next one as if this had ended,
+   * with the same autoplay and "still watching?" rules
+   */
+  finishAtCredits() {
+    if (this.state.kind !== 'video' || this.state.status === 'ended') return;
+    this.checkWatched(this.state.duration);
+    this.onEnded();
   }
 
   private onEnded() {
@@ -937,7 +1199,9 @@ export class PlayerEngine {
       this.set({ status: 'ended' });
       return;
     }
-    if (this.state.kind === 'video') {
+    // Live guide channels always advance continuously like a 24/7 broadcast —
+    // never pause for autoplayNext:false or "are you still watching?".
+    if (this.state.kind === 'video' && !this.state.live) {
       // autoplay off: stop here, the end screen offers the next one
       if (!this.prefsAuto.autoplayNext) {
         this.set({ status: 'ended' });
@@ -952,7 +1216,48 @@ export class PlayerEngine {
       this.autoRun++;
     }
     this.set({ queue: Q.goTo(this.state.queue, to) });
-    void this.load();
+    void this.load({ live: this.state.live });
+  }
+
+  private crossfadeInFlightKey: string | null = null;
+  private cancelCrossfade: (() => void) | null = null;
+  private lastPrefetchKey: string | null = null;
+
+  private checkCrossfadeAndPrefetch(el: HTMLMediaElement, position: number) {
+    const item = this.state.item;
+    if (!item || item.type !== 'track' || this.state.status !== 'playing') return;
+    // sleep at the end of this one: it ends, nothing fades into the next
+    const sleepAtEnd = !!this.state.sleep && 'endOfItem' in this.state.sleep;
+    const qKey = `${this.state.queue.index}:${item.id}:${this.state.queue.items.length}`;
+    if (this.lastPrefetchKey !== qKey) {
+      this.lastPrefetchKey = qKey;
+      prefetchUpcomingTracks(this.state.queue.items, this.state.queue.index);
+    }
+    const dur = this.state.duration || (Number.isFinite(el.duration) ? el.duration : 0);
+    const cfSec = getCrossfadeSeconds();
+    if (sleepAtEnd || cfSec <= 0 || dur <= cfSec + 2) return;
+    const remaining = dur - position;
+    if (remaining > cfSec || remaining <= 0.35) return;
+    const fadeKey = `${this.state.queue.index}:${item.id}`;
+    if (this.crossfadeInFlightKey === fadeKey) return;
+    const to = Q.nextIndex(this.state.queue, true);
+    if (to === null) return;
+    const nextItem = this.state.queue.items[to];
+    if (!shouldCrossfade(item, nextItem, cfSec)) return;
+
+    this.crossfadeInFlightKey = fadeKey;
+    this.cancelCrossfade?.();
+    const vol = this.state.muted ? 0 : Math.min(1, this.state.volume);
+    this.cancelCrossfade = startEqualPowerCrossfade(el, Math.min(cfSec, remaining), vol, {
+      // the tail keeps the level its song played at; the next song comes in at its own
+      outLevel: this.levelLinear,
+      levelOut: this.deps.levelDetached,
+      inVolume: () => (this.state.muted ? 0 : this.elementVolume(el)),
+    });
+    this.save(true);
+    this.stopSaving();
+    this.set({ queue: Q.goTo(this.state.queue, to) });
+    void this.load({ live: this.state.live });
   }
 
   private checkSleep() {
@@ -986,7 +1291,8 @@ export class PlayerEngine {
     if (!item || live || !this.isLongForm(item)) return;
     // nothing new since the last save
     if (!finished && Math.abs(position - this.lastSaved) < 1) return;
-    if (!finished && position < 1) return;
+    // the very start is only news when it moved back there (a restart)
+    if (!finished && position < 1 && this.lastSaved < 1) return;
     this.lastSaved = position;
     this.deps.save(item, position, duration || null, finished);
   }

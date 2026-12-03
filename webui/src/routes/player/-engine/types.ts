@@ -4,7 +4,15 @@
  * its turn, so a queue of a hundred tracks costs nothing up front.
  */
 
-export type ItemType = 'track' | 'movie' | 'episode' | 'youtube' | 'audiobook' | 'podcast_episode';
+export type ItemType =
+  | 'track'
+  | 'movie'
+  | 'episode'
+  | 'youtube'
+  | 'home'
+  | 'audiobook'
+  | 'podcast_episode'
+  | 'commercial';
 
 export type MediaKind = 'audio' | 'video';
 
@@ -31,6 +39,9 @@ export interface PlayItem {
   /** who/what it belongs to, saved with progress (a show, an album, a podcast) */
   parentId?: string;
   parentTitle?: string;
+  /** a song's place on its album, when the page knows (smart levelling checks album order) */
+  trackNumber?: number | null;
+  discNumber?: number | null;
 }
 
 export const MEDIA_KIND: Record<ItemType, MediaKind> = {
@@ -40,6 +51,8 @@ export const MEDIA_KIND: Record<ItemType, MediaKind> = {
   movie: 'video',
   episode: 'video',
   youtube: 'video',
+  home: 'video',
+  commercial: 'video',
 };
 
 /** long-form things: speed, chapters, skip buttons, a sleep timer, and saved progress */
@@ -61,7 +74,11 @@ export interface Part {
 
 export interface Chapter {
   start: number;
+  /** where it ends (the next one's start); none for a book's or the last */
+  end?: number | null;
   title: string;
+  /** its picture (a video's, made in the background), once there is one */
+  thumb?: string | null;
 }
 
 export type RepeatMode = 'off' | 'all' | 'one';

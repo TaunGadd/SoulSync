@@ -38,6 +38,8 @@ export interface CatalogMovie {
   /** the franchise tmdb files it under (a box set) */
   collection_id?: number | null;
   collection?: string | null;
+  /** the library its files sit in (a title in no library folder is in the main one) */
+  library_id?: number | null;
 }
 
 /** [episode id, season, episode, seconds, title] */
@@ -59,6 +61,7 @@ export interface CatalogShow {
   /** a sample of the owned episodes, spread across the run, in airing order */
   episodes: CatalogEpisode[];
   tmdb_id: number | null;
+  library_id?: number | null;
 }
 
 export interface CatalogRecentEpisode {
@@ -72,6 +75,9 @@ export interface CatalogRecentEpisode {
   added_at: string | null;
   /** its length, for the guide's premiere slot */
   runtime_seconds?: number | null;
+  /** the season's own poster, when it has one: home rows show it like plex */
+  season_id?: number | null;
+  has_season_poster?: boolean;
 }
 
 export interface CatalogYoutube {
@@ -85,14 +91,50 @@ export interface CatalogYoutube {
   channel_id: string | null;
   channel_title: string | null;
   added_at: string | null;
+  /** the year's season poster soulsync wrote next to the download (api/player.py) */
+  season_poster?: string | null;
+}
+
+/**
+ * a video library as the player lists it (core/player/libraries.py). one
+ * with own_page has its own entry in the sidebar and its own page; the rest
+ * are part of Movies / TV. a library hidden from this profile is never sent.
+ */
+export interface PlayerLibrary {
+  id: number;
+  /** home: clips from a camera or a phone (core/video/home_videos.py) */
+  kind: 'movie' | 'show' | 'home';
+  name: string;
+  own_page: boolean;
+  main: boolean;
+  /** whether the guide schedules its titles (home libraries start off) */
+  in_guide?: boolean;
+  /** a 4K library: its name or a folder says so (home marks a 4K copy) */
+  uhd?: boolean;
+}
+
+/** a home video the guide may schedule (only home libraries switched into the guide) */
+export interface CatalogHome {
+  id: number;
+  title: string;
+  duration_s: number | null;
+  thumb_url: string | null;
+  album: string;
+  filmed_at: string | null;
 }
 
 export interface VideoCatalog {
+  /** the libraries this profile can see (none sent by an older server) */
+  libraries?: PlayerLibrary[];
+  /** home videos in the guide's pool (guide=1 only) */
+  home?: CatalogHome[];
   movies: CatalogMovie[];
   shows: CatalogShow[];
   recent_episodes: CatalogRecentEpisode[];
   youtube: CatalogYoutube[];
   kinds: { movies: boolean; shows: boolean; youtube: boolean };
+  /** this profile's watched ids (core/player/watched_overlay.py); none from an older server */
+  watched?: { movie: string[]; episode: string[]; youtube: string[] };
 }
 
 // ── music (library v2) ─────────────────────────────────────────────────
@@ -180,12 +222,17 @@ export interface LibTrack {
   duration?: number | null;
   explicit?: boolean;
   is_missing?: boolean;
+  file_status?: string | null;
+  file_count?: number;
+  server_track_id?: string | number | null;
   artists?: { id?: number; name: string }[] | string[];
   file?: LibTrackFile | null;
 }
 
 export interface LibAlbumDetail {
   id: number;
+  /** the release's tracklist being fetched in the background (resolve=1) */
+  tracklist_sync?: { status?: string | null } | null;
   title: string;
   album_type?: string | null;
   year?: number | null;
@@ -473,8 +520,21 @@ export interface ExtraTitle {
   library_id?: number | null;
 }
 
+/** one tmdb review (core/video/enrichment/clients.py _parse_extras) */
+export interface TitleReview {
+  author: string;
+  content: string;
+  /** out of 10 */
+  rating?: number | null;
+  created?: string | null;
+  avatar?: string | null;
+}
+
 export interface Extras {
   trailer?: { key: string; name?: string | null } | null;
+  /** every review, newest first; `review` is the older single field */
+  reviews?: TitleReview[];
+  review?: TitleReview | null;
   videos?: { key: string; name?: string | null; type?: string | null }[];
   gallery?: {
     backdrops?: { thumb: string; full: string }[];
@@ -496,4 +556,112 @@ export interface Extras {
     name?: string | null;
     air_date?: string | null;
   } | null;
+}
+
+// ── the social layer: reactions, moments, send to ─────────────────────
+
+/** one of the 18 animated reactions (noto animated emoji) */
+export interface SocialReaction {
+  id: string;
+  /** the noto asset name: /static/emoji/<codepoint>.json */
+  codepoint: string;
+  emoji: string;
+  label: string;
+}
+
+export type SocialSee = 'everyone' | 'mine' | 'off';
+
+export interface SocialPrefs {
+  /** whose reactions show while watching */
+  see: SocialSee;
+  /** a sender hears when you watched what they sent */
+  tell_sender: boolean;
+}
+
+export interface SocialHome {
+  reactions: SocialReaction[];
+  quick: string[];
+  attribution: string;
+  /** false for the guest: no social ui at all */
+  enabled: boolean;
+  /** a capped profile (a kid's) sends no note */
+  capped: boolean;
+  prefs: SocialPrefs;
+  unseen?: number;
+}
+
+export interface MomentReaction {
+  id: number;
+  at: number;
+  emoji: string;
+  profile_id: number;
+  name: string | null;
+  avatar_color?: string | null;
+  mine: boolean;
+}
+
+export interface MomentPeak {
+  at: number;
+  count: number;
+  emoji: string;
+}
+
+export interface Moments {
+  see: SocialSee;
+  reactions: MomentReaction[];
+  heat?: number[];
+  peaks?: MomentPeak[];
+  activity: { people: number; reactions: number; top: string[] };
+  /** "3 people reacted", empty when quiet */
+  line: string;
+}
+
+export interface SocialPerson {
+  id: number;
+  name: string | null;
+  avatar_color?: string | null;
+  avatar_url?: string | null;
+  last_sent?: number | null;
+}
+
+export interface SocialWho {
+  name?: string | null;
+  avatar_color?: string | null;
+  avatar_url?: string | null;
+}
+
+export interface Share {
+  id: number;
+  from_profile: number;
+  to_profile: number;
+  item_type: string;
+  item_id: string;
+  parent_id: string | null;
+  title: string;
+  subtitle: string | null;
+  artwork: string | null;
+  /** the moment it was sent from, in seconds */
+  at: number | null;
+  message: string;
+  emoji: string | null;
+  created_at: number;
+  seen: boolean;
+  opened: boolean;
+  finished: boolean;
+  finished_at: number | null;
+  reply_emoji: string | null;
+  reply_at: number | null;
+  from: SocialWho;
+  to: SocialWho;
+  link: string;
+}
+
+/** what a send carries about the title */
+export interface ShareItem {
+  item_type: string;
+  item_id: string;
+  title: string;
+  subtitle?: string | null;
+  artwork?: string | null;
+  parent_id?: string | null;
 }

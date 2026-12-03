@@ -22,6 +22,7 @@ from __future__ import annotations
 
 from flask import g, jsonify, request
 
+from core.connect.device_access import device_playback
 from utils.logging_config import get_logger
 
 logger = get_logger("video_api.requests")
@@ -470,7 +471,8 @@ def file_request(body):
     # a "download right away" profile asking to get it: it lands now,
     # like an approval, unless the quality needs an OK first (then it is
     # a request like any other, same row, same Requests page)
-    straight = bool(body.get("get")) and not needs_ok and kind in ("movie", "show", "episode")
+    # a youtube video gets the same: it goes on the youtube wishlist now
+    straight = bool(body.get("get")) and not needs_ok and kind in ("movie", "show", "episode", "youtube")
     # already on its way (wishlisted, approved, downloading): a second ask
     # would only be a duplicate in the admin's queue (#2160). someone
     # else's ask still waiting is fine: this one joins it (the queue shows
@@ -484,7 +486,9 @@ def file_request(body):
     if straight:
         req = {"kind": kind, "tmdb_id": tmdb_id, "title": title, "year": year,
                "poster_url": poster_url, "monitor": monitor, "season_number": season,
-               "episode_number": episode}
+               "episode_number": episode, "youtube_id": youtube_id,
+               "channel_youtube_id": str(channel.get("youtube_id") or "").strip() or None,
+               "channel_title": str(channel.get("title") or "").strip()[:300] or None}
         if kind == "show":
             from core.video.anime_hint import note_show_wanted
             note_show_wanted(get_video_db, tmdb_id)
@@ -679,6 +683,7 @@ def awaiting_queue(db) -> list:
 
 def register_routes(bp):
     @bp.route("/requests", methods=["POST"])
+    @device_playback
     def video_request_create():
         """File a request. Bodies per kind:
         - movie/show: {kind, tmdb_id, title, year?, poster_url?, note?, monitor?}
@@ -689,6 +694,7 @@ def register_routes(bp):
         return file_request(request.get_json(silent=True) or {})
 
     @bp.route("/requests/options", methods=["GET"])
+    @device_playback
     def video_request_options():
         """What the request dialog may offer this profile (#2168), from the
         same rules the server holds every path to. Without ?kind: the mode

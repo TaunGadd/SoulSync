@@ -8,11 +8,46 @@ Reads only video.db; isolated from the music API.
 
 from __future__ import annotations
 
+from core.connect.device_access import device_playback
+
 from flask import jsonify, request
 
 from utils.logging_config import get_logger
 
 logger = get_logger("video_api.detail")
+
+
+def _mark_wanted_episodes(db, data) -> None:
+    """each missing episode already on its way says so: ``wanted`` is its
+    wishlist status (any profile's: it's being fetched for the house) or
+    "requested" for a request waiting on approval. the player's "get N
+    missing" counted them again after a page change, since nothing said
+    they'd been asked for"""
+    tmdb_id = data.get("tmdb_id")
+    if not tmdb_id:
+        return
+    wanted: dict = {}
+    conn = db._get_connection()
+    try:
+        for r in conn.execute(
+                "SELECT season_number, episode_number, status FROM video_requests "
+                "WHERE kind = 'episode' AND tmdb_id = ? AND status = 'pending'", (int(tmdb_id),)):
+            if r[0] is not None and r[1] is not None:
+                wanted[(int(r[0]), int(r[1]))] = "requested"
+        for r in conn.execute(
+                "SELECT season_number, episode_number, status FROM video_wishlist "
+                "WHERE kind = 'episode' AND tmdb_id = ?", (int(tmdb_id),)):
+            if r[0] is not None and r[1] is not None:
+                wanted[(int(r[0]), int(r[1]))] = r[2] or "wanted"
+    except Exception:   # noqa: BLE001 - the page loads without it
+        logger.debug("wanted episodes unreadable for %s", tmdb_id, exc_info=True)
+        return
+    finally:
+        conn.close()
+    for season in data.get("seasons") or []:
+        for ep in season.get("episodes") or []:
+            if not ep.get("owned"):
+                ep["wanted"] = wanted.get((season.get("season_number"), ep.get("episode_number")))
 
 
 def register_routes(bp):
@@ -93,9 +128,10 @@ def register_routes(bp):
                     return jsonify({"success": False, "error": "%s must be a list" % key}), 400
                 fields[key] = body[key]
         if kind == "show" and "pack_preference" in body:
-            if str(body["pack_preference"]) not in ("auto", "prefer", "never"):
+            valid_prefs = ("auto", "prefer", "prefer_packs", "prefer_episodes", "packs_only", "episodes_only", "never")
+            if str(body["pack_preference"]) not in valid_prefs:
                 return jsonify({"success": False,
-                                "error": "pack_preference must be auto|prefer|never"}), 400
+                                "error": "pack_preference must be auto|prefer_packs|prefer_episodes|packs_only|episodes_only"}), 400
             fields["pack_preference"] = body["pack_preference"]
         if not fields:
             return jsonify({"success": False, "error": "nothing to set"}), 400
@@ -256,6 +292,7 @@ def register_routes(bp):
         return jsonify({"success": True, "history": rows})
 
     @bp.route("/detail/show/<int:show_id>", methods=["GET"])
+    @device_playback
     def video_show_detail(show_id):
         from . import get_video_db
         from .kids import rating_allowed, restricted_response, video_cap
@@ -265,6 +302,9 @@ def register_routes(bp):
         if not data:
             return jsonify({"error": "not found"}), 404
         data["hands_off"] = get_video_db().is_hands_off("show", show_id)
+        _mark_wanted_episodes(get_video_db(), data)
+        from .library import _display_titles
+        _display_titles(get_video_db(), "show", [data])
         # a profile with no watch state of its own gets no watched toggle (#1941)
         data["can_mark_watched"] = watcher.can_mark
         # kids profiles: over the cap (or unrated) is a hard no
@@ -274,6 +314,7 @@ def register_routes(bp):
         return jsonify(data)
 
     @bp.route("/detail/movie/<int:movie_id>", methods=["GET"])
+    @device_playback
     def video_movie_detail(movie_id):
         from . import get_video_db
         from .kids import rating_allowed, restricted_response, video_cap
@@ -283,6 +324,8 @@ def register_routes(bp):
         if not data:
             return jsonify({"error": "not found"}), 404
         data["hands_off"] = get_video_db().is_hands_off("movie", movie_id)
+        from .library import _display_titles
+        _display_titles(get_video_db(), "movie", [data])
         # a profile with no watch state of its own gets no watched toggle (#1941)
         data["can_mark_watched"] = watcher.can_mark
         cap = video_cap()
@@ -381,6 +424,7 @@ def register_routes(bp):
         return jsonify(res)
 
     @bp.route("/tmdb/<kind>/<int:tmdb_id>", methods=["GET"])
+    @device_playback
     def video_tmdb_detail(kind, tmdb_id):
         """Full detail for a TMDB title not in the library (the search → detail
         view). May return {redirect:{source,kind,id}} if it's actually owned."""
@@ -403,6 +447,7 @@ def register_routes(bp):
         return jsonify(d)
 
     @bp.route("/tmdb/show/<int:tv_id>/season/<int:season_number>", methods=["GET"])
+    @device_playback
     def video_tmdb_season(tv_id, season_number):
         """Lazy per-season episodes for a TMDB (un-owned) show detail."""
         from . import get_video_db
@@ -421,6 +466,7 @@ def register_routes(bp):
         return jsonify(d)
 
     @bp.route("/episode/<int:tmdb_id>/<int:season>/<int:episode>", methods=["GET"])
+    @device_playback
     def video_episode_extra(tmdb_id, season, episode):
         """Episode expand: guest stars + bigger still (by the SHOW's tmdb id)."""
         from . import get_video_db
@@ -439,6 +485,7 @@ def register_routes(bp):
         return jsonify(d)
 
     @bp.route("/person/<int:tmdb_id>", methods=["GET"])
+    @device_playback
     def video_person_detail(tmdb_id):
         """In-app person page: bio + filmography (each credit annotated owned/not)."""
         try:
@@ -459,6 +506,7 @@ def register_routes(bp):
         return jsonify(d)
 
     @bp.route("/detail/<kind>/<int:item_id>/extras", methods=["GET"])
+    @device_playback
     def video_detail_extras(kind, item_id):
         """Live TMDB extras (trailer / where-to-watch / similar) for the detail page."""
         if kind not in ("movie", "show"):

@@ -66,6 +66,8 @@ export interface MirroredDetailModalProps {
   onExport?: () => void;
   /** 1151 — Auto-Sync (runMirroredPlaylistPipeline). */
   onRunPipeline: () => void;
+  /** the same sync without the wishlist: on the server, nothing downloaded */
+  onSyncOnly?: () => void;
   /** pull the source + discover the new tracks, nothing pushed (#1413) */
   onRefreshFromSource?: () => void;
   /** 1153 — Discover (discoverMirroredPlaylist). */
@@ -98,7 +100,7 @@ export interface MirroredDetailModalProps {
   onOpenSettings?: () => void;
 }
 
-export type TrackSort = 'custom' | 'title' | 'artist' | 'album' | 'added' | 'duration';
+export type TrackSort = 'custom' | 'title' | 'artist' | 'album' | 'added' | 'duration' | 'shuffle';
 
 export const TRACK_SORTS: { value: TrackSort; label: string }[] = [
   { value: 'custom', label: 'Custom order' },
@@ -107,16 +109,44 @@ export const TRACK_SORTS: { value: TrackSort; label: string }[] = [
   { value: 'artist', label: 'Artist' },
   { value: 'album', label: 'Album' },
   { value: 'duration', label: 'Duration' },
+  { value: 'shuffle', label: 'Shuffled' },
 ];
+
+/** the same shuffle every time for one seed, so the rows hold still until
+ *  you ask for a new one (#2374) */
+function seededShuffle<T>(items: readonly T[], seed: number): T[] {
+  const out = [...items];
+  let state = seed >>> 0 || 1;
+  const next = () => {
+    state = (state + 0x6d2b79f5) >>> 0;
+    let t = state;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+  for (let i = out.length - 1; i > 0; i -= 1) {
+    const j = Math.floor(next() * (i + 1));
+    [out[i], out[j]] = [out[j], out[i]];
+  }
+  return out;
+}
 
 /** the rows in a display order. the playlist's own order never changes:
  *  positions stay the track's, so remove still hits the right row. date added
  *  is newest first; rows from before it was recorded keep their order at the
  *  end. */
-export function sortTracks(tracks: readonly MirroredTrack[], sort: TrackSort): MirroredTrack[] {
+export function sortTracks(
+  tracks: readonly MirroredTrack[],
+  sort: TrackSort,
+  seed = 1,
+): MirroredTrack[] {
   if (sort === 'custom') return [...tracks];
+  if (sort === 'shuffle') return seededShuffle(tracks, seed);
   const text = (v: string | undefined) => (v ?? '').toLocaleLowerCase();
-  const by: Record<Exclude<TrackSort, 'custom'>, (a: MirroredTrack, b: MirroredTrack) => number> = {
+  const by: Record<
+    Exclude<TrackSort, 'custom' | 'shuffle'>,
+    (a: MirroredTrack, b: MirroredTrack) => number
+  > = {
     title: (a, b) => text(a.track_name).localeCompare(text(b.track_name)),
     artist: (a, b) =>
       text(a.artist_name).localeCompare(text(b.artist_name)) ||
@@ -133,6 +163,13 @@ export function sortTracks(tracks: readonly MirroredTrack[], sort: TrackSort): M
     .map((t, i) => ({ t, i }))
     .sort((x, y) => by[sort](x.t, y.t) || x.i - y.i)
     .map((x) => x.t);
+}
+
+/** a sorted view as the playlist's own order: every current 1-based
+ *  position once, in the order the view shows them (#2374) */
+export function sortedOrder(tracks: readonly MirroredTrack[], sort: TrackSort, seed = 1): number[] {
+  const at = new Map(tracks.map((t, i) => [t, i + 1]));
+  return sortTracks(tracks, sort, seed).map((t) => at.get(t) ?? 0);
 }
 
 function PlayGlyph() {
@@ -435,6 +472,7 @@ export function MirroredDetailModal({
   onEditSource,
   onExport,
   onRunPipeline,
+  onSyncOnly,
   onRefreshFromSource,
   onDiscover,
   discoverLabel = 'Identify',
@@ -452,6 +490,7 @@ export function MirroredDetailModal({
   const own = isUserPlaylist(data);
   const liked = isLikedPlaylist(data);
   const [sort, setSort] = useState<TrackSort>(liked ? 'added' : 'custom');
+  const [seed, setSeed] = useState(() => Math.floor(Math.random() * 2 ** 31) + 1);
   // an empty playlist of yours opens straight onto finding songs for it
   const [addOpen, setAddOpen] = useState(own && tracks.length === 0);
   const [playing, setPlaying] = useState<PlaylistPlayMode | null>(null);
@@ -493,7 +532,7 @@ export function MirroredDetailModal({
     seg.status === 'unchecked' && checkingLibrary ? { ...seg, label: 'being checked…' } : seg,
   );
   const placements = placementSegments(data.placement_counts, data.server_type);
-  const shownTracks = sortTracks(tracks, sort).filter(
+  const shownTracks = sortTracks(tracks, sort, seed).filter(
     (t) =>
       !statusFilter ||
       (statusFilter === 'not_on_server' || statusFilter === 'duplicate'
@@ -656,130 +695,128 @@ export function MirroredDetailModal({
             <div className="mm-hero-bg" style={{ backgroundImage: `url('${heroArt}')` }} />
           ) : null}
           <div className="mm-hero-content">
-            {own ? (
-              <div className="mm-cover-wrap" ref={coverWrapRef}>
-                {liked && !data.image_url ? (
-                  <div className="mm-cover mm-cover-liked">
-                    <LikedArt />
-                  </div>
-                ) : heroArt ? (
-                  <div className="mm-cover" style={{ backgroundImage: `url('${heroArt}')` }} />
-                ) : (
-                  <div className="mm-cover mm-cover-empty soulsync">{sourceIcon}</div>
-                )}
-                <button
-                  type="button"
-                  className="mm-cover-edit"
-                  disabled={coverBusy}
-                  onClick={() => {
-                    setCoverError(null);
-                    setCoverOpen((v) => !v);
-                  }}
-                >
-                  {coverBusy ? 'Saving…' : 'Change cover'}
-                </button>
-                {coverOpen
-                  ? createPortal(
-                      <div
-                        ref={coverMenuRef}
-                        className="mm-cover-menu"
-                        role="menu"
-                        data-popover-layer=""
-                        style={
-                          coverPos
-                            ? { top: coverPos.top, left: coverPos.left }
-                            : { top: 0, left: 0, visibility: 'hidden' }
-                        }
-                      >
-                        <label className="mm-cover-item">
-                          Upload a photo…
-                          <input
-                            type="file"
-                            accept="image/*"
-                            hidden
-                            disabled={coverBusy}
-                            onChange={(event) => {
-                              const file = event.target.files?.[0];
-                              event.target.value = '';
-                              if (file)
-                                void runCoverEdit(() => uploadPlaylistCover(playlistId, file));
-                            }}
-                          />
-                        </label>
-                        {artTracks.length > 0 ? (
-                          <>
-                            <div className="mm-cover-label">From this playlist</div>
-                            <div className="mm-cover-tiles">
-                              {artTracks.slice(0, 8).map((t, i) => (
-                                <button
-                                  key={`${t.position ?? i}-${t.image_url}`}
-                                  type="button"
-                                  className="mm-cover-tile"
-                                  title={`${t.track_name ?? ''} — ${t.artist_name ?? ''}`}
-                                  disabled={coverBusy}
-                                  onClick={() =>
-                                    void runCoverEdit(() =>
-                                      setPlaylistCoverFromTrack(playlistId, t.position ?? i + 1),
-                                    )
-                                  }
-                                >
-                                  <img src={t.image_url} alt="" loading="lazy" />
-                                </button>
-                              ))}
-                            </div>
-                          </>
-                        ) : null}
-                        <div className="mm-cover-label">Or paste an image link</div>
-                        <div className="mm-cover-urlrow">
-                          <input
-                            type="url"
-                            className="mm-cover-url"
-                            placeholder="https://…"
-                            value={coverUrlDraft}
-                            disabled={coverBusy}
-                            onChange={(event) => setCoverUrlDraft(event.target.value)}
-                            onKeyDown={(event) => {
-                              if (event.key === 'Enter' && coverUrlDraft.trim()) {
-                                void runCoverEdit(() =>
-                                  setPlaylistCoverUrl(playlistId, coverUrlDraft.trim()),
-                                );
-                              }
-                            }}
-                          />
-                          <button
-                            type="button"
-                            className="mm-btn mm-btn-ghost mm-btn-sm"
-                            disabled={coverBusy || !coverUrlDraft.trim()}
-                            onClick={() =>
+            {/* #2280: every playlist takes a cover of the user's own, not
+                just a user playlist */}
+            <div className="mm-cover-wrap" ref={coverWrapRef}>
+              {liked && !data.image_url ? (
+                <div className="mm-cover mm-cover-liked">
+                  <LikedArt />
+                </div>
+              ) : heroArt ? (
+                <div className="mm-cover" style={{ backgroundImage: `url('${heroArt}')` }} />
+              ) : (
+                <div className={`mm-cover mm-cover-empty ${own ? 'soulsync' : source}`}>
+                  {sourceIcon}
+                </div>
+              )}
+              <button
+                type="button"
+                className="mm-cover-edit"
+                disabled={coverBusy}
+                onClick={() => {
+                  setCoverError(null);
+                  setCoverOpen((v) => !v);
+                }}
+              >
+                {coverBusy ? 'Saving…' : 'Change cover'}
+              </button>
+              {coverOpen
+                ? createPortal(
+                    <div
+                      ref={coverMenuRef}
+                      className="mm-cover-menu"
+                      role="menu"
+                      data-popover-layer=""
+                      style={
+                        coverPos
+                          ? { top: coverPos.top, left: coverPos.left }
+                          : { top: 0, left: 0, visibility: 'hidden' }
+                      }
+                    >
+                      <label className="mm-cover-item">
+                        Upload a photo…
+                        <input
+                          type="file"
+                          accept="image/jpeg,image/png,image/webp"
+                          hidden
+                          disabled={coverBusy}
+                          onChange={(event) => {
+                            const file = event.target.files?.[0];
+                            event.target.value = '';
+                            if (file)
+                              void runCoverEdit(() => uploadPlaylistCover(playlistId, file));
+                          }}
+                        />
+                      </label>
+                      {artTracks.length > 0 ? (
+                        <>
+                          <div className="mm-cover-label">From this playlist</div>
+                          <div className="mm-cover-tiles">
+                            {artTracks.slice(0, 8).map((t, i) => (
+                              <button
+                                key={`${t.position ?? i}-${t.image_url}`}
+                                type="button"
+                                className="mm-cover-tile"
+                                title={`${t.track_name ?? ''} — ${t.artist_name ?? ''}`}
+                                disabled={coverBusy}
+                                onClick={() =>
+                                  void runCoverEdit(() =>
+                                    setPlaylistCoverFromTrack(playlistId, t.position ?? i + 1),
+                                  )
+                                }
+                              >
+                                <img src={t.image_url} alt="" loading="lazy" />
+                              </button>
+                            ))}
+                          </div>
+                        </>
+                      ) : null}
+                      <div className="mm-cover-label">Or paste an image link</div>
+                      <div className="mm-cover-urlrow">
+                        <input
+                          type="url"
+                          className="mm-cover-url"
+                          placeholder="https://…"
+                          value={coverUrlDraft}
+                          disabled={coverBusy}
+                          onChange={(event) => setCoverUrlDraft(event.target.value)}
+                          onKeyDown={(event) => {
+                            if (event.key === 'Enter' && coverUrlDraft.trim()) {
                               void runCoverEdit(() =>
                                 setPlaylistCoverUrl(playlistId, coverUrlDraft.trim()),
-                              )
+                              );
                             }
-                          >
-                            Set
-                          </button>
-                        </div>
-                        {data.image_url ? (
-                          <button
-                            type="button"
-                            className="mm-cover-item mm-cover-remove"
-                            disabled={coverBusy}
-                            onClick={() => void runCoverEdit(() => clearPlaylistCover(playlistId))}
-                          >
-                            Remove cover
-                          </button>
-                        ) : null}
-                        {coverError ? <div className="mm-cover-error">{coverError}</div> : null}
-                      </div>,
-                      document.body,
-                    )
-                  : null}
-              </div>
-            ) : heroArt ? (
-              <div className="mm-cover" style={{ backgroundImage: `url('${heroArt}')` }} />
-            ) : (
-              <div className={`mm-cover mm-cover-empty ${source}`}>{sourceIcon}</div>
-            )}
+                          }}
+                        />
+                        <button
+                          type="button"
+                          className="mm-btn mm-btn-ghost mm-btn-sm"
+                          disabled={coverBusy || !coverUrlDraft.trim()}
+                          onClick={() =>
+                            void runCoverEdit(() =>
+                              setPlaylistCoverUrl(playlistId, coverUrlDraft.trim()),
+                            )
+                          }
+                        >
+                          Set
+                        </button>
+                      </div>
+                      {data.custom_cover || (own && data.image_url) ? (
+                        <button
+                          type="button"
+                          className="mm-cover-item mm-cover-remove"
+                          disabled={coverBusy}
+                          onClick={() => void runCoverEdit(() => clearPlaylistCover(playlistId))}
+                        >
+                          {data.source_image_url ? 'Restore original cover' : 'Remove cover'}
+                        </button>
+                      ) : null}
+                      {coverError ? <div className="mm-cover-error">{coverError}</div> : null}
+                    </div>,
+                    document.body,
+                  )
+                : null}
+            </div>
             <div className="mm-hero-info">
               <span className="mm-eyebrow">
                 {own ? null : <span className={`mm-source-pill ${source}`}>{srcLabel}</span>}
@@ -1011,6 +1048,16 @@ export function MirroredDetailModal({
                 >
                   Sync & download
                 </button>
+                {onSyncOnly ? (
+                  <button
+                    type="button"
+                    className="mm-pill mm-pill--quiet"
+                    title="Match and push the playlist to your server. Songs you don't have aren't added to the wishlist or downloaded."
+                    onClick={onSyncOnly}
+                  >
+                    Sync only
+                  </button>
+                ) : null}
                 {onOpenEditor ? (
                   <button
                     type="button"
@@ -1136,11 +1183,19 @@ export function MirroredDetailModal({
                         separated: true,
                         onSelect: () => setCoverArtOpen(true),
                       },
-                      ...(!own && data.custom_cover
+                      ...(data.custom_cover
                         ? [
                             {
-                              label: restoring ? 'Restoring…' : 'Restore original cover',
-                              hint: `back to ${srcLabel === 'unknown' ? "the source's" : `${srcLabel}'s`} cover`,
+                              label: restoring
+                                ? 'Restoring…'
+                                : data.source_image_url
+                                  ? 'Restore original cover'
+                                  : 'Remove cover',
+                              hint: !data.source_image_url
+                                ? 'back to the collage of its songs'
+                                : own || srcLabel === 'unknown'
+                                  ? 'back to the cover it came with'
+                                  : `back to ${srcLabel}'s cover`,
                               busy: restoring,
                               onSelect: () => void restoreCover(),
                             },
@@ -1187,7 +1242,38 @@ export function MirroredDetailModal({
         {tracks.length > 1 ? (
           <div className="mm-sortbar">
             {editable && sort !== 'custom' ? (
-              <span className="mm-sort-note">Back to custom order to drag tracks around</span>
+              <span className="mm-sort-note">
+                <span>Back to custom order to drag tracks around</span>
+                {statusFilter ? null : (
+                  <>
+                    {' · '}
+                    <button
+                      type="button"
+                      className="mm-status-fix"
+                      disabled={busy}
+                      title="Make this the playlist's order. A sync puts the server playlist in it too"
+                      onClick={() => {
+                        setBusy(true);
+                        onReorder?.(sortedOrder(tracks, sort, seed));
+                        setSort('custom');
+                      }}
+                    >
+                      Save as playlist order
+                    </button>
+                  </>
+                )}
+              </span>
+            ) : null}
+            {sort === 'shuffle' ? (
+              <button
+                type="button"
+                className="mm-status-fix"
+                onClick={() =>
+                  setSeed((s) => (s % 2147483646) + 1 + Math.floor(Math.random() * 997))
+                }
+              >
+                Shuffle again
+              </button>
             ) : null}
             <label className="mm-sort">
               <select

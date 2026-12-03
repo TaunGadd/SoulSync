@@ -134,13 +134,33 @@ def scan_finding_options(details: Dict[str, Any], *, fill_only: bool = False) ->
     return retag_options({'fields': fields, 'cover_art': 'fill_missing', 'lyrics': 'skip'})
 
 
+def keeps_various_artists(file_value: Any, db_data: Dict[str, Any]) -> bool:
+    """the file says Various Artists and the library files the track under its
+    own performer: a compilation the old wishlist add split over its
+    performers. the file is right, so it is never offered the performer."""
+    from core.imports.compilation import is_various_artists_name
+    album_artist = db_data.get('artist_name')
+    if not is_various_artists_name(file_value) or not album_artist:
+        return False
+    if is_various_artists_name(album_artist):
+        return False
+    try:
+        from core.tag_writer import _artist_name_set
+        return bool(_artist_name_set(album_artist)
+                    & _artist_name_set(db_data.get('track_artist') or ''))
+    except Exception:  # noqa: BLE001 - unsure: the file keeps its tag
+        return True
+
+
 def _policy_diff(file_tags, db_data, options):
     from core.tag_writer import build_tag_diff
     selected = options.get('fields')
     diff = build_tag_diff(file_tags, db_data)
     for item in diff:
         key = item['file_key']
-        if selected is not None and key not in selected and _POLICY_DATA_KEYS.get(key) not in selected:
+        if key == 'album_artist' and keeps_various_artists(item.get('file_value'), db_data):
+            item['changed'] = False
+        elif selected is not None and key not in selected and _POLICY_DATA_KEYS.get(key) not in selected:
             item['changed'] = False
         elif key == 'cover_art':
             item['changed'] = (options['cover_art'] != 'skip' and bool(db_data.get('thumb_url'))
@@ -503,15 +523,30 @@ def _db_data_for_row(conn, row: Any) -> Dict[str, Any]:
     if not data["genres"] and _genres_list(row["album_artist_genres"]):
         # The import's order (artist genres, then album, core/metadata/source.py):
         # an album with none fills an EMPTY tag from its artist (build_tag_diff).
-        data.update(genres=_genres_list(row["album_artist_genres"])[:2], genres_from_artist=True)
+        # all of them: the one Max genres cut comes after roll-up (#2373)
+        data.update(genres=_genres_list(row["album_artist_genres"]), genres_from_artist=True)
     if data.get("genres") and "genres" not in manual:
         # #1057: the strict whitelist applies at the tag write too, so Write
         # Tags cleans genres stored before it was on (media-server genres, the
         # artist fallback). 3.6.1 filtered here; v2 wrote them unfiltered.
         # strict off is a no-op; a genre the user set by hand is theirs
         from core.genre_filter import filter_genres
+        from core.genre_tree import max_genres
         from core.metadata.common import get_config_manager
-        data["genres"] = filter_genres(list(data["genres"]), get_config_manager())
+        cfg = get_config_manager()
+        # roll-up, then the one Max genres (#2373), before Holiday below
+        data["genres"] = filter_genres(
+            list(data["genres"]),
+            cfg,
+            artist_names=[data.get("artist_name"), data.get("track_artist")],
+        )[:max_genres(cfg)]
+    # #2332: the "Holiday" genre (setting on, holiday music): a retag keeps it
+    from core.holiday_music import tag_genres
+    holiday = tag_genres(data.get("genres") or [], {
+        "title": data.get("title"), "album": data.get("album_title"),
+        "artist": data.get("artist_name"), "genres": [row["album_artist_genres"]]})
+    if holiday != (data.get("genres") or []):
+        data["genres"] = holiday
     data["_manual_fields"] = manual
     # ``build_tag_diff`` renders its Cover Art row from ``thumb_url``. Without
     # it the preview claimed "Cover Art: None → None, unchanged" for every lib2

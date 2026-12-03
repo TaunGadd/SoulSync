@@ -60,6 +60,7 @@ export const TABS: TabDef[] = [
     views: [
       { key: 'services', label: 'Servers and services' },
       { key: 'metasync', label: 'MetaSync', side: 'music' },
+      { key: 'giveback', label: 'Give back', side: 'music' },
       { key: 'notifications', label: 'Notifications', side: 'video' },
     ],
   },
@@ -145,12 +146,13 @@ export const TABS: TabDef[] = [
     label: 'System',
     icon: 'gear',
     title: 'System',
-    sub: 'Security, the database, caches, the API, developer tools and logs',
+    sub: 'Security, the database, backups, caches, the API, developer tools and logs',
     views: [
       { key: 'general', label: 'General' },
       { key: 'security', label: 'Security' },
       { key: 'api', label: 'API' },
       { key: 'maintenance', label: 'Maintenance' },
+      { key: 'backups', label: 'Backups' },
       { key: 'activity', label: 'Server Activity' },
       { key: 'developer', label: 'Developer' },
       { key: 'logs', label: 'Logs' },
