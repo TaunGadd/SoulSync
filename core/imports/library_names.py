@@ -62,7 +62,7 @@ _PROVIDERS = ("spotify", "musicbrainz", "deezer", "itunes", "audiodb", "discogs"
               "genius", "tidal", "qobuz", "amazon", "jiosaavn")
 # what download contexts put in an artist's id slot when they have none
 _PLACEHOLDER_IDS = frozenset({"explicit_artist", "from_sync_modal", "unknown", "none",
-                              "null", "undefined", "0"})
+                              "null", "undefined", "wishlist", "0"})
 
 
 def _no_id(provider: str, value: str) -> bool:
@@ -234,6 +234,14 @@ def _resolve(conn, name: str, ids: Dict[str, str]) -> Optional[str]:
         if not target:
             return None
 
+    # a group credit is only ever the artist that is that credit: "Mulan -
+    # Cast"'s id on Lea Salonga renamed every cast download after her (#2762)
+    from core.library2.artist_id_names import holder_fits_credit
+    if not holder_fits_credit(conn, name, target):
+        logger.info("[Library Name] %r holds the id of the group credit %r: not renamed (#2762)",
+                    target, name)
+        return None
+
     # the source calls them something the library has never called them. if
     # that name belongs to another library artist, proven another by its ids,
     # the download paired that artist's credit with this one's id: leave it
@@ -254,7 +262,13 @@ def _equivalent(conn, name: str, ids: Dict[str, str]) -> Optional[str]:
     id from these providers that disagrees."""
     from core.library2.artist_equivalence import equivalent_artist_names
     found: set = set()
-    for other in equivalent_artist_names(conn, name):
+    # cached per database like the other caller: without a key every unknown
+    # name rebuilt the alias index from the whole artists table
+    try:
+        db_key = str(conn.execute("PRAGMA database_list").fetchone()[2] or "")
+    except Exception:  # noqa: BLE001 - no key just means no cache
+        db_key = ""
+    for other in equivalent_artist_names(conn, name, cache_key=db_key or None):
         found.update(_going_by(conn, other))
     if len(found) != 1:
         return None
@@ -385,9 +399,17 @@ def library_names(context: Any, artist: Any = None) -> Dict[str, str]:
         elif isinstance(entry, str) and entry.strip():
             names_only.setdefault(_fold(entry), entry.strip())
 
+    # every artist this download credits: one is never renamed to another.
+    # "Mulan - Cast" renamed to "Lea Salonga" on a song that credits her too
+    # is the cast's id on the wrong artist, not a spelling (#2762)
+    credited = set(with_ids) | set(names_only)
     out: Dict[str, str] = {}
     for key, (name, ids) in with_ids.items():
         resolved = library_artist_name(name, ids)
+        if resolved and _fold(resolved) != key and _fold(resolved) in credited:
+            logger.info("[Library Name] %r is credited on this download beside %r: "
+                        "not renamed to them (#2762)", resolved, name)
+            continue
         if resolved:
             out[key] = resolved
     for key, name in names_only.items():
@@ -395,6 +417,8 @@ def library_names(context: Any, artist: Any = None) -> Dict[str, str]:
         if key in with_ids:
             continue
         resolved = library_artist_name(name, {})
+        if resolved and _fold(resolved) != key and _fold(resolved) in credited:
+            continue
         if resolved:
             out[key] = resolved
     return out

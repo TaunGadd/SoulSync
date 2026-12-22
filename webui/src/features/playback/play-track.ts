@@ -14,6 +14,17 @@
 
 import type { ShellBridge } from '../../platform/shell/bridge';
 
+/** #2545 / #2752: a clean (kids) profile plays what's in the library and a
+ *  song's 30s clip when deezer doesn't mark it explicit. the server decides
+ *  (it can check the clip); this says its refusal in words */
+export const CLEAN_PROFILE_NOTE = 'Only songs in your library and clean clips play on this profile';
+
+export function showCleanProfileRefusal(answer: unknown): boolean {
+  if (!(answer as { restricted?: boolean } | null)?.restricted) return false;
+  window.showToast?.(CLEAN_PROFILE_NOTE, 'info');
+  return true;
+}
+
 /** the owned copy of a song, ready for the player, or null on a miss. */
 export interface LibraryTrackPayload {
   id: string | number;
@@ -89,7 +100,6 @@ export async function playTrackByMetadata(
     bridge?.playLibraryTrack(track, albumTitle, artistName);
     return;
   }
-
   bridge?.showLoadingOverlay(`Searching for ${title}...`);
   try {
     const response = await fetch('/api/enhanced-search/stream-track', {
@@ -110,6 +120,7 @@ export async function playTrackByMetadata(
       else window.showToast?.('Streaming not available', 'error');
       return;
     }
+    if (showCleanProfileRefusal(data)) return;
     window.showToast?.(data?.error || 'Track not found in library or any source', 'error');
   } catch {
     bridge?.hideLoadingOverlay();

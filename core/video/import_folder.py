@@ -67,7 +67,9 @@ def _skip_name(name: str) -> bool:
 def load_settings(db) -> Dict[str, Any]:
     path = str(db.get_setting(SETTING_PATH) or "").strip()
     auto = str(db.get_setting(SETTING_AUTO) or "").strip().lower() in ("1", "true", "yes", "on")
-    return {"path": path, "auto": auto}
+    from core.video import client_adopt
+    return {"path": path, "auto": auto, "adopt": client_adopt.enabled(db),
+            "adopt_left": client_adopt.left_for_you(db)[:20]}
 
 
 def save_settings(db, body: Dict[str, Any]) -> Dict[str, Any]:
@@ -81,6 +83,9 @@ def save_settings(db, body: Dict[str, Any]) -> Dict[str, Any]:
                 logger.info("import folder: couldn't create %s", path)
     if "auto" in body:
         db.set_setting(SETTING_AUTO, "1" if body.get("auto") in (True, 1, "1", "true", "on") else "0")
+    if "adopt" in body:
+        from core.video import client_adopt
+        client_adopt.set_enabled(db, body.get("adopt") in (True, 1, "1", "true", "on"))
     return load_settings(db)
 
 
@@ -199,7 +204,7 @@ def guess(entry: Dict[str, Any]) -> Dict[str, Any]:
     main_stem = os.path.splitext(os.path.basename(main or ""))[0]
 
     if is_dir:
-        claimed = map_pack(files, root=entry.get("path"))["claimed"]
+        claimed = map_pack(files, want_season=parsed.get("season"), root=entry.get("path"))["claimed"]
         episodes = sorted(claimed.keys())
     else:
         episodes = episode_keys_for(name)
@@ -423,8 +428,12 @@ def import_entry(db, entry: Dict[str, Any], ident: Dict[str, Any], *,
             ctx["picked_by_user"] = True
         if scope == "episode":
             ctx.update({"season": ident["season"], "episode": ident["episode"]})
+        if ident.get("transfer") in ("keep", "move"):
+            # a manual import from a title's page said how the file goes in (#2793)
+            ctx["transfer"] = ident["transfer"]
+            ctx["via"] = "manual_import"
         src = (entry.get("main") or _main_file(entry.get("files") or [])) if scope != "series" else None
-        target = (target_for or _default_target_for)(
+        target = ident.get("target_dir") or (target_for or _default_target_for)(
             db, kind, {"media_id": ident["tmdb_id"], "media_source": "tmdb", "title": ident.get("title")})
         row = {
             "kind": kind, "title": ident.get("title"), "year": ident.get("year"),
@@ -652,32 +661,72 @@ def auto_pass(db, *, search: Optional[Callable] = None, scanner: Optional[Callab
 
 _started = False
 _start_lock = threading.Lock()
+_thread: Optional[threading.Thread] = None
+_stop_event = threading.Event()
 
 
 def ensure_started(db_provider: Callable) -> None:
     """Start the automatic pass once. It rides along with the download monitor.
     Each pass checks the setting, so turning it on needs no restart."""
-    global _started
+    global _started, _thread, _stop_event
+    from core import sides
+    if sides.is_off("video"):   # the video side is off (#2783)
+        return
     with _start_lock:
         if _started:
             return
+        if _thread is not None and _thread.is_alive():
+            return   # the last loop is still finishing its pass (review L1)
         _started = True
+        stop_event = _stop_event = threading.Event()
 
     def loop():
         try:
             recover_interrupted(db_provider())
         except Exception:   # noqa: BLE001
             logger.debug("import folder: recovery failed", exc_info=True)
-        while True:
-            time.sleep(AUTO_INTERVAL)
+        while not stop_event.wait(AUTO_INTERVAL):
             try:
                 db = db_provider()
                 if db is not None:
                     auto_pass(db)
             except Exception:   # noqa: BLE001
                 logger.exception("import folder: automatic pass failed")
+            # torrents added to the client by hand, in soulsync's categories (#2570)
+            try:
+                db = db_provider()
+                if db is not None:
+                    from core.video import client_adopt
+                    if client_adopt.enabled(db):
+                        client_adopt.adopt_once(db)
+            except Exception:   # noqa: BLE001
+                logger.exception("picking up the client's downloads failed")
 
-    threading.Thread(target=loop, name="video-import-folder", daemon=True).start()
+    _thread = threading.Thread(target=loop, name="video-import-folder", daemon=True)
+    _thread.start()
+
+
+def stop(timeout: float = 5.0) -> bool:
+    """stop the automatic pass (#2783). an import in flight finishes; True
+    when the thread is gone."""
+    global _started, _thread
+    with _start_lock:
+        t = _thread
+        _stop_event.set()
+        _started = False
+    if t is not None and t.is_alive() and t is not threading.current_thread():
+        t.join(timeout)
+    # a loop still finishing its pass stays the running one (review L1): a
+    # quick off and on must not start a second loop beside it
+    with _start_lock:
+        if _thread is t and (t is None or not t.is_alive()):
+            _thread = None
+    return t is None or not t.is_alive()
+
+
+def is_running() -> bool:
+    t = _thread
+    return bool(t is not None and t.is_alive())
 
 
 def start_import(db, entry: Dict[str, Any], override: Optional[Dict[str, Any]] = None) -> Optional[str]:
@@ -708,6 +757,6 @@ def _spawn(fn: Callable) -> None:
     threading.Thread(target=fn, name="video-import-entry", daemon=True).start()
 
 
-__all__ = ["scan", "guess", "match", "identify", "import_entry", "run_one", "auto_pass",
+__all__ = ["stop", "scan", "guess", "match", "identify", "import_entry", "run_one", "auto_pass",
            "listing", "find_entry", "start_import", "load_settings", "save_settings",
            "ensure_started", "recover_interrupted", "signature"]

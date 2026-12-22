@@ -15,6 +15,12 @@ returns immediately and the download monitor + badge polling surface progress):
     films". Takes the drain's own overlap guard so a manual run and the hourly
     tick can never double-search.
 
+  · search_approved(kind, tmdb_id, profile_ids) — an approved request (#2468):
+    the drain itself, run now over just that title's rows. every gate stays
+    (released only, library search switches, packs, the cutoff) and the
+    outcome lands on the row like a drain search, so what didn't grab stays
+    wished for the next tick.
+
 Everything acquisition-shaped is reused from the drain handler — this module
 adds only dispatch, de-dupe and the in-flight bookkeeping.
 """
@@ -22,8 +28,10 @@ adds only dispatch, de-dupe and the in-flight bookkeeping.
 from __future__ import annotations
 
 import threading
+import time
 from concurrent.futures import ThreadPoolExecutor
-from typing import Any, Dict, List
+from types import SimpleNamespace
+from typing import Any, Dict, Iterable, List, Optional
 
 from core.automation.handlers import video_process_wishlist as vpw
 from utils.logging_config import get_logger
@@ -64,7 +72,7 @@ def _prepare(items: List[Dict[str, Any]], media_type: str, *, user_initiated: bo
     with _lock:
         for it in items:
             k = vpw.item_key(it, media_type)
-            if k in active or k in _inflight:
+            if vpw.in_flight(it, media_type, active) or k in _inflight:
                 continue
             _inflight.add(k)
             todo.append(it)
@@ -92,9 +100,10 @@ def _all_source_search(item: Dict[str, Any], media_type: str):
             continue
         out.extend(cands or [])
     # the same rank every picker uses (#2033). this sort read the flat score
-    # and an _avail that _evaluate_hits had already dropped
-    from core.video.release_rank import sort_ranked
-    out = sort_ranked(out)
+    # and an _avail that _evaluate_hits had already dropped. a pack search
+    # keeps the pack ahead of single episodes across sources (#2748)
+    from core.video.release_rank import sort_by_scope
+    out = sort_by_scope(out)
     if out:
         return out, "; ".join(skips) or None
     if len(skips) == len(chain):
@@ -142,13 +151,18 @@ class _Budget:
 
 
 def _one(item: Dict[str, Any], media_type: str, target: str, *, all_sources: bool = False,
-         budget: "_Budget | None" = None, user_initiated: bool = True) -> bool:
+         budget: "_Budget | None" = None, user_initiated: bool = True,
+         automatic: bool = False) -> bool:
     budget = budget or _Budget()
     try:
         if not budget.open():
             return False
         if user_initiated:
             item = {**item, "_user_initiated": True}
+        # who asked, for the grab guards (core/video/acq_guard.py, #2838): a
+        # person's search skips the waits and the breaker; the monitor's
+        # next-release retry is held to them like the wishlist run
+        item = {**item, "_auto_retry": True} if automatic else {**item, "_manual": True}
         found = _all_source_search(item, media_type) if all_sources else vpw._default_search(item, media_type)
         cands = found[0] if isinstance(found, tuple) else found
         best = vpw.pick_best(cands or [], int(item.get("_min_rank") or 0))
@@ -159,7 +173,9 @@ def _one(item: Dict[str, Any], media_type: str, target: str, *, all_sources: boo
         folder = vpw.grab_target_dir(item, media_type, target)   # before the slot is held
         if not budget.claim():
             return False
-        ok = bool(vpw._default_enqueue(item, best, cands or [], media_type, folder))
+        # the seam answers {ok, error}: a dict is always truthy, so a refused
+        # grab used to count as grabbed
+        ok = vpw.enqueue_outcome(vpw._default_enqueue(item, best, cands or [], media_type, folder))["ok"]
         if not ok:
             budget.give_back()
         return ok
@@ -170,7 +186,7 @@ def _one(item: Dict[str, Any], media_type: str, target: str, *, all_sources: boo
 
 
 def _run_batch(todo: List[Dict[str, Any]], media_type: str, *, all_sources: bool = False,
-               cap=None, user_initiated: bool = True) -> int:
+               cap=None, user_initiated: bool = True, automatic: bool = False) -> int:
     """Search and grab each item; the number grabbed."""
     grabbed = 0
     try:
@@ -183,7 +199,8 @@ def _run_batch(todo: List[Dict[str, Any]], media_type: str, *, all_sources: bool
         with ThreadPoolExecutor(max_workers=3, thread_name_prefix="wl-manual") as ex:
             grabbed = sum(1 for ok in ex.map(
                 lambda it: _one(it, media_type, target, all_sources=all_sources,
-                                budget=budget, user_initiated=user_initiated), todo) if ok)
+                                budget=budget, user_initiated=user_initiated,
+                                automatic=automatic), todo) if ok)
         logger.info("manual wishlist search: %d/%d %s item(s) grabbed%s%s", grabbed, len(todo), media_type,
                     (", %d left for later (cap %d)" % (budget.deferred, cap)) if budget.deferred else "",
                     (", %d skipped (stopped by cancel all)" % budget.stopped) if budget.stopped else "")
@@ -195,7 +212,7 @@ def _run_batch(todo: List[Dict[str, Any]], media_type: str, *, all_sources: bool
 def manual_search(scope: str, tmdb_id, season_number=None, episode_number=None,
                   *, all_sources: bool = False, profile_id: int = 1,
                   wait: bool = False, quality_profile_id=None,
-                  video_library_id=None) -> Dict[str, Any]:
+                  video_library_id=None, automatic: bool = False) -> Dict[str, Any]:
     """Kick a background search for one wished item (or a season/show of
     episodes). Returns immediately: {queued, skipped, total}. 'skipped' =
     already downloading / already being searched.
@@ -227,21 +244,24 @@ def manual_search(scope: str, tmdb_id, season_number=None, episode_number=None,
     # equal-quality replacement. bulk show/season searches must keep the normal
     # upgrade-until-cutoff guard so already-owned episodes are never overwritten
     # by equal-quality releases.
-    single_item = scope in ("movie", "episode")
+    # ``automatic``: the monitor's next-release retry, not a person (#2838)
+    single_item = scope in ("movie", "episode") and not automatic
     todo = _prepare(items, media_type, user_initiated=single_item)
     if todo and not vpw._default_target_dir(media_type):
         _finish(todo, media_type)
         return {"queued": 0, "skipped": len(items) - len(todo), "total": len(items),
                 "missing_target": media_type}
     if todo and wait:
-        grabbed = _run_batch(todo, media_type, all_sources=all_sources, user_initiated=single_item)
+        grabbed = _run_batch(todo, media_type, all_sources=all_sources, user_initiated=single_item,
+                             automatic=automatic)
         return {"queued": len(todo), "skipped": len(items) - len(todo), "total": len(items),
                 "grabbed": grabbed}
     if todo:
         threading.Thread(
             target=_run_batch,
             args=(todo, media_type),
-            kwargs={"all_sources": all_sources, "user_initiated": single_item},
+            kwargs={"all_sources": all_sources, "user_initiated": single_item,
+                    "automatic": automatic},
             daemon=True,
             name="wishlist-manual-search",
         ).start()
@@ -308,3 +328,95 @@ def stop_all() -> None:
     """Cancel all: halt every running search-all, manual search and drain tick.
     Items already searched-but-not-grabbed simply stay on the wishlist."""
     vpw.request_stop()
+
+
+# an approval that lands while the drain is running waits for it, this long
+_APPROVED_WAIT_SECONDS = 600
+_APPROVED_POLL_SECONDS = 15
+
+def _drain_config(media_type: str) -> Optional[Dict[str, Any]]:
+    """the wishlist automation's settings, or None when it's off: with
+    automatic searching off, an approval waits like it always did"""
+    return vpw.drain_settings(media_type)
+
+
+def _approved_items(media_type: str, tmdb_id: int, profile_ids: List[int],
+                    season_number=None, episode_number=None) -> List[Dict[str, Any]]:
+    """the drain's own rows (released, not held) for this one title, from the
+    claimants' wishlists, one per item"""
+    from api.video import get_video_db
+    db = get_video_db()
+    out: List[Dict[str, Any]] = []
+    seen: set = set()
+    for pid in profile_ids:
+        if media_type == "movie":
+            rows = db.movie_wishlist_to_download(due_only=False, profile_id=pid) or []
+        else:
+            rows = _scene(db.episode_wishlist_to_download(due_only=False, profile_id=pid) or [], db)
+        for it in rows:
+            if str(it.get("tmdb_id") or it.get("show_tmdb_id") or "") != str(tmdb_id):
+                continue
+            if season_number is not None and str(it.get("season_number")) != str(season_number):
+                continue
+            if episode_number is not None and str(it.get("episode_number")) != str(episode_number):
+                continue
+            key = vpw.item_key(it, media_type)
+            if key in seen:
+                continue
+            seen.add(key)
+            out.append(it)
+    return out
+
+
+def _run_approved(media_type: str, cfg: Dict[str, Any], tmdb_id: int, profile_ids: List[int],
+                  season_number, episode_number) -> Dict[str, Any]:
+    def fetch(mt):
+        return _approved_items(mt, tmdb_id, profile_ids, season_number, episode_number)
+
+    deps = SimpleNamespace(update_progress=lambda *a, **k: None)
+    deadline = time.monotonic() + _APPROVED_WAIT_SECONDS
+    while True:
+        try:
+            res = vpw.auto_video_process_wishlist(
+                dict(cfg), deps, media_type=media_type, fetch_items=fetch,
+                still_wanted=vpw._default_still_wanted) or {}
+        except Exception:   # noqa: BLE001 - the wishlist keeps it for the next tick
+            logger.exception("approved search failed for %s %s", media_type, tmdb_id)
+            return {}
+        if res.get("reason") != "already_running" or time.monotonic() >= deadline:
+            break
+        # the drain is busy: it fetched its rows before this approval, so wait
+        # for it rather than search the same title twice at once
+        time.sleep(_APPROVED_POLL_SECONDS)
+    logger.info("approved search for %s %s: %s searched, %s grabbed", media_type, tmdb_id,
+                res.get("searched", 0), res.get("grabbed", 0))
+    return res
+
+
+def search_approved(kind: str, tmdb_id, profile_ids: Iterable[Any], *, season_number=None,
+                    episode_number=None, wait: bool = False) -> bool:
+    """#2468: an approved movie, show or episode is searched now, not at the
+    next wishlist tick. only while that wishlist automation is on; a request
+    held for a release pick has no rows here to search. returns whether a
+    search was started (``wait`` runs it on this thread, for tests)."""
+    media_type = {"movie": "movie", "show": "episode", "episode": "episode"}.get(str(kind or ""))
+    pids = sorted({int(p) for p in profile_ids or () if p})
+    if media_type is None or not tmdb_id or not pids:
+        return False
+    cfg = _drain_config(media_type)
+    if cfg is None:
+        return False
+    try:
+        if not vpw._default_target_dir(media_type):
+            return False        # no library folder: the drain would skip it too
+    except Exception:   # noqa: BLE001
+        return False
+    args = (media_type, cfg, int(tmdb_id), pids,
+            season_number if kind == "episode" else None,
+            episode_number if kind == "episode" else None)
+    if wait:
+        _run_approved(*args)
+    else:
+        threading.Thread(target=_run_approved, args=args, daemon=True,
+                         name="request-approved-search").start()
+    return True

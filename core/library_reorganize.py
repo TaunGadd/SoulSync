@@ -377,6 +377,8 @@ def _build_post_process_context(
     local_explicit: Any = None,
     local_album_explicit: Any = None,
     local_artist_mbid: Optional[str] = None,
+    media: Optional[List[str]] = None,
+    media_tag: Optional[str] = None,
 ) -> dict:
     """Build the same shape `import_album_process` builds so post-process
     treats this exactly like a fresh download with full Spotify-style
@@ -385,6 +387,9 @@ def _build_post_process_context(
     ``local_title`` is the user's own current track title — used only to
     carry a featured-artist credit forward when feat_in_title is on and the
     API doesn't supply one (#1078).
+
+    ``media`` is the release's medium format per disc, in disc order, and
+    ``media_tag`` the file's own MEDIA tag, ``$media``'s fallback.
 
     ``profile_id`` (#1504): the owning profile for own-library files. Stamped
     into the context so ``transfer_root_for_context()`` routes the destination
@@ -535,6 +540,9 @@ def _build_post_process_context(
             # library's, so a tag-mode album keeps the badge its import gave it
             'explicit': (api_album.get('explicit') if api_album.get('explicit') is not None
                          else local_album_explicit),
+            # $media: per-disc formats (None = a skipped disc), the MEDIA tag as fallback
+            'media': [None if m is None else str(m or '').strip() for m in (media or [])],
+            'media_tag': str(media_tag or '').strip(),
         },
         'track_info': {
             'name': track_name,
@@ -1210,10 +1218,18 @@ def naming_fingerprint() -> str:
     # a new file_organization toggle lands in everyone's stored section on
     # their next settings save. left in while off, that alone would change
     # the hash and unsettle every placed album, so off counts as absent.
+    # each option here, and the value that names files the old way, read the
+    # way naming reads it:
+    from core.imports.paths import _colon_mode, _symbols_mode
+    off = {
+        'unicode_substitution': lambda v: not v,
+        'colon_replacement': lambda v: _colon_mode(v) == 'underscore',
+        'illegal_character_replacement': lambda v: _symbols_mode(v) == 'underscore',
+    }
     org = values.get('file_organization')
-    if isinstance(org, dict) and not org.get('unicode_substitution'):
+    if isinstance(org, dict):
         values['file_organization'] = {k: v for k, v in org.items()
-                                       if k != 'unicode_substitution'}
+                                       if not (k in off and off[k](v))}
     blob = json.dumps(values, sort_keys=True, default=str)
     return hashlib.sha1(blob.encode('utf-8')).hexdigest()[:16]
 

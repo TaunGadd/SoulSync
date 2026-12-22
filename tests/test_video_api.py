@@ -714,6 +714,8 @@ def test_downloads_config_save_load(tmp_path, monkeypatch):
             # Remove Completed (usenet) is opt-in: off until someone picks it
             "usenet_remove_completed": "off",
             "redownload_failed": True,
+            # #2502: programs and shortcuts refused (on), the slow rule off
+            "block_unsafe_files": True, "slow_min_kbps": 0, "slow_max_eta_hours": 0,
             "monitor_specials": True,
             # the countries whose titles a search asks under too (#2367)
             "alt_title_countries": [],
@@ -735,6 +737,8 @@ def test_downloads_config_save_load(tmp_path, monkeypatch):
             "seed_mode": "soulsync", "seed_overrides": {},
             "usenet_remove_completed": "files",
             "redownload_failed": True,
+            # #2502: programs and shortcuts refused (on), the slow rule off
+            "block_unsafe_files": True, "slow_min_kbps": 0, "slow_max_eta_hours": 0,
             "monitor_specials": True,
             # the countries whose titles a search asks under too (#2367)
             "alt_title_countries": [],
@@ -2102,6 +2106,28 @@ def test_adopting_a_soulseek_season_makes_one_row_per_episode(tmp_path, monkeypa
         rows = client.get("/api/video/downloads/active").get_json()["downloads"]
         episodes = sorted(_json.loads(d["search_ctx"])["episode"] for d in rows)
         assert episodes == [1, 2]
+    finally:
+        videoapi._video_db = None
+
+
+def test_adopting_a_soulseek_whole_show_takes_every_episode(tmp_path, monkeypatch):
+    # #2755: a whole-show pack matched by hand imports every episode its
+    # file names carry, from every season
+    import json as _json
+    import api.video as videoapi
+    client = _adopt_client(tmp_path, monkeypatch)
+    try:
+        files = [{"filename": f"TV\\Hilda\\Hilda.S0{s}E0{n}.1080p.mkv", "size": 100}
+                 for s in (1, 2) for n in (1, 2)] + [{"filename": "TV\\Hilda\\sample.mkv", "size": 5}]
+        r = client.post("/api/video/downloads/adopt", json={
+            "source": "soulseek", "username": "peer", "files": files, "kind": "show",
+            "title": "Hilda", "media_id": 74081, "media_source": "tmdb",
+            "search_ctx": {"scope": "series", "title": "Hilda", "season": None}})
+        assert len(r.get_json()["ids"]) == 4
+        rows = client.get("/api/video/downloads/active").get_json()["downloads"]
+        keys = sorted((_json.loads(d["search_ctx"])["season"], _json.loads(d["search_ctx"])["episode"])
+                      for d in rows)
+        assert keys == [(1, 1), (1, 2), (2, 1), (2, 2)]
     finally:
         videoapi._video_db = None
 

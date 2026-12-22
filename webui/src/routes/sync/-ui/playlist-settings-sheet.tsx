@@ -19,7 +19,12 @@ import {
   rotationSummary,
   type RotationPreview,
 } from '../-sync.rotation';
-import { isUserPlaylist, LIKED_SOURCE_ID } from '../../../features/playlists/user-playlists';
+import {
+  fetchPlaylistWishlistCount,
+  isUserPlaylist,
+  LIKED_SOURCE_ID,
+  removePlaylistWishlist,
+} from '../../../features/playlists/user-playlists';
 import styles from './playlists.module.css';
 
 export interface PlaylistSettingsSheetProps {
@@ -37,8 +42,15 @@ export interface PlaylistSettingsSheetProps {
   onToggleOrganize: (enabled: boolean) => void;
   /** rotating (#2039); absent hides the row */
   onToggleRotating?: (enabled: boolean) => void;
+  /** curated (#2506), a mirror only; absent hides the rows */
+  onToggleCurated?: (enabled: boolean) => void;
+  onToggleKeepRemoved?: (enabled: boolean) => void;
   /** "don't count plays from this playlist"; absent hides the row */
   onTogglePrivatePlays?: (enabled: boolean) => void;
+  /** a My Playlist takes back edits made on the server (#2561); absent hides the row */
+  onToggleKeepServerEdits?: (enabled: boolean) => void;
+  /** in "Sync all playlists" or left out; absent hides the row */
+  onToggleAutoSync?: (enabled: boolean) => void;
   /** find uncatalogued tracks (#2097); absent hides the row */
   onToggleUncatalogued?: (enabled: boolean) => void;
   /** '' = back to the global mode */
@@ -64,8 +76,12 @@ export function PlaylistSettingsSheet({
   onRename,
   onToggleOrganize,
   onToggleRotating,
+  onToggleCurated,
+  onToggleKeepRemoved,
   onTogglePrivatePlays,
+  onToggleKeepServerEdits,
   onToggleUncatalogued,
+  onToggleAutoSync,
   onSetSyncMode,
   onToggleAutoRemove,
   onEditSource,
@@ -138,6 +154,43 @@ export function PlaylistSettingsSheet({
     };
   }, [canRotate, rowId, rowRotating]);
   const rotationLine = rotationSummary(rotation);
+
+  // what this playlist's syncs put on the wishlist, and a way to take it all
+  // back off (a Favorite Tracks of 5000 had no way back but one at a time)
+  const [wishCount, setWishCount] = useState(0);
+  const [wishBusy, setWishBusy] = useState(false);
+  const showWish = !row.is_request_list;
+  useEffect(() => {
+    if (!showWish) return;
+    let live = true;
+    void fetchPlaylistWishlistCount(rowId)
+      .then((n) => {
+        if (live) setWishCount(n);
+      })
+      .catch(() => undefined);
+    return () => {
+      live = false;
+    };
+  }, [showWish, rowId]);
+  const removeWish = async () => {
+    const ok = await window.showConfirmDialog?.({
+      title: `Remove ${wishCount} songs from your wishlist?`,
+      message: `Every song "${name}" put on your wishlist comes off it, and its syncs won't add them again for a while. Songs that already downloaded stay.`,
+      confirmText: 'Remove',
+      destructive: true,
+    });
+    if (!ok) return;
+    setWishBusy(true);
+    try {
+      const removed = await removePlaylistWishlist(rowId);
+      window.showToast?.(`Removed ${removed} songs from your wishlist`, 'success');
+      setWishCount(await fetchPlaylistWishlistCount(rowId));
+    } catch (err) {
+      window.showToast?.(`Error: ${err instanceof Error ? err.message : String(err)}`, 'error');
+    } finally {
+      setWishBusy(false);
+    }
+  };
   const rotationState = rotationStatus(rotation);
 
   return (
@@ -312,6 +365,65 @@ export function PlaylistSettingsSheet({
               <option value="replace">Replace (delete and recreate)</option>
             </select>
           </div>
+          {showWish && wishCount > 0 ? (
+            <div className={styles.row}>
+              <div className={styles.rowText}>
+                <div className={styles.rowTitle}>On your wishlist from this playlist</div>
+                <div className={styles.rowDesc}>
+                  {wishCount} {wishCount === 1 ? 'song' : 'songs'} its syncs added, still waiting
+                </div>
+              </div>
+              <button
+                type="button"
+                className={styles.link}
+                disabled={wishBusy}
+                onClick={() => void removeWish()}
+              >
+                {wishBusy ? 'Removing' : 'Remove them'}
+              </button>
+            </div>
+          ) : null}
+          {onToggleAutoSync && !row.is_request_list ? (
+            <div className={styles.row}>
+              <div className={styles.rowText}>
+                <div className={styles.rowTitle}>Sync with all my playlists</div>
+                <div className={styles.rowDesc}>
+                  {row.auto_sync === 0 || row.auto_sync === false
+                    ? 'Left out: this mirror was made when you identified the playlist. Turn on to sync it, and get its missing songs, with the rest'
+                    : 'Sync all playlists includes this one, and wishlists its missing songs'}
+                </div>
+              </div>
+              <label className={styles.switch}>
+                <input
+                  type="checkbox"
+                  aria-label="Sync with all my playlists"
+                  checked={!(row.auto_sync === 0 || row.auto_sync === false)}
+                  onChange={(e) => onToggleAutoSync(e.target.checked)}
+                />
+                <span />
+              </label>
+            </div>
+          ) : null}
+          {onToggleKeepServerEdits && own && !row.is_request_list ? (
+            <div className={styles.row}>
+              <div className={styles.rowText}>
+                <div className={styles.rowTitle}>Keep changes made in your music apps</div>
+                <div className={styles.rowDesc}>
+                  Songs added to or removed from this playlist on your server come back here on the
+                  next sync, instead of being undone
+                </div>
+              </div>
+              <label className={styles.switch}>
+                <input
+                  type="checkbox"
+                  aria-label="Keep changes made in your music apps"
+                  checked={Boolean(row.keep_server_edits)}
+                  onChange={(e) => onToggleKeepServerEdits(e.target.checked)}
+                />
+                <span />
+              </label>
+            </div>
+          ) : null}
         </div>
 
         <div className={styles.groupLabel}>Downloads</div>
@@ -370,6 +482,48 @@ export function PlaylistSettingsSheet({
                   aria-label="Rotating"
                   checked={Boolean(row.rotating)}
                   onChange={(e) => onToggleRotating?.(e.target.checked)}
+                />
+                <span />
+              </label>
+            </div>
+          ) : null}
+          {onToggleCurated && !own ? (
+            <div className={styles.row}>
+              <div className={styles.rowText}>
+                <div className={styles.rowTitle}>Arrange it yourself</div>
+                <div className={styles.rowDesc}>
+                  Add songs from your library or by name, put them anywhere and reorder the list.
+                  Refreshing keeps your songs and your order, and still brings in what the source
+                  adds. Your server playlist follows this order in any sync mode; with Append only,
+                  songs you add on the server stay next to the song they followed
+                </div>
+              </div>
+              <label className={styles.switch}>
+                <input
+                  type="checkbox"
+                  aria-label="Arrange it yourself"
+                  checked={Boolean(row.curated)}
+                  onChange={(e) => onToggleCurated(e.target.checked)}
+                />
+                <span />
+              </label>
+            </div>
+          ) : null}
+          {onToggleKeepRemoved && !own && row.curated ? (
+            <div className={styles.row}>
+              <div className={styles.rowText}>
+                <div className={styles.rowTitle}>Keep songs the source drops</div>
+                <div className={styles.rowDesc}>
+                  A song that leaves the source, or goes missing from its catalogue, stays here
+                  until you remove it
+                </div>
+              </div>
+              <label className={styles.switch}>
+                <input
+                  type="checkbox"
+                  aria-label="Keep songs the source drops"
+                  checked={Boolean(row.keep_removed)}
+                  onChange={(e) => onToggleKeepRemoved(e.target.checked)}
                 />
                 <span />
               </label>

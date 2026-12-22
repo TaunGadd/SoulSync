@@ -179,6 +179,15 @@ Plex and Jellyfin report every file at the path *they* see it under, like \`/mnt
 - **Extra folders** (in the same section) is for folders SoulSync should also manage that the libraries it scans from your server don't include. On Standalone it's where you add more movie and TV folders to scan, like a second drive. New downloads never go there.
 - A folder left blank works the way it always did.
 
+## Stream folders
+
+**Settings › Library › Folders › Stream folders** takes folders of **.strm** files (one link inside, the Kodi and Jellyfin way) and links to a streaming mount (FUSE tools and the like). SoulSync only reads them. Each one is matched to a title in your library by its folder and file names (an id tag like {tmdb-603} first, else the title and year, and for an episode its show and S01E02).
+
+- A title with one shows **Stream** on its poster, next to **In Library** when you have the file too
+- It plays from the stream when its file can't be reached, and the movie page's **⋯** menu has **Play from stream** for when the server is busy
+- One that can't play says why under the folders: the .strm is empty, the link isn't http or https, it points at nothing, or it matched no title in your library yet
+- They're read again after every library scan, and when you press **Read them again**
+
 ## 4K libraries
 
 To keep 4K copies apart, like a separate **Movies 4K** library in Plex, switch on **Separate 4K movies folder** and / or **Separate 4K TV folder** under Settings > Library > Folders (Video) > 4K libraries and give each a folder. Then set **Save to: 4K library** on the [quality profile](#vdl-quality) those titles use.
@@ -210,11 +219,21 @@ A new title files into, first match wins:
 
 **The same movie in two libraries.** In a movie's **Get** window, **Also want a copy in…** adds a second copy in another library: the film in Movies (1080p) and in Movies 4K, neither replacing the other. Each copy is its own wishlist card (named with its library), hunted, grabbed and upgraded by its library's profile, and filed in its library. A copy is owned only by a file in its own library's folder (scans note which library each file sits in; on Docker, the server's folders need to be reached, see Your library's folders), so the 4K file never satisfies the 1080p wish or the other way round. Remove the copy with its **×**, or its wishlist card. Second copies are for movies; TV shows keep one copy.
 
+**One movie, files in two libraries.** Plex and Jellyfin keep a movie's 1080p and 4K files as one movie even when they sit in different folders. SoulSync keeps it as one title too (once in the whole collection, one poster), but it's in every library its files sit in: the 1080p file in Movies and the 4K file in Movies 4K puts the movie under both library filters, in both counts, and the movie page says "In Movies and Movies 4K" with each file marked with its library. Each file follows its own library: it owns that library's wishlist row (a wish filed into Movies is owned only by the Movies file, so a 4K file never stands in for the 1080p one; a wish whose library isn't known yet follows the default library when the movie is in more than one), an upgrade only replaces the file in the library it's filed into, a move takes only that library's file (the other version stays put; move it from its own card), the per-library switches for skip markers and preview thumbnails follow the file's library, the player never offers a copy in a library the movie is already in, and one file in each library is never an "extra copy" to clean up. Memberships are worked out from the folders after every scan and whenever a folder changes in Settings, and at once when SoulSync places, moves, renames or deletes a file.
+
 **Where a library downloads from.** **Download from** on a library's card picks the sources its automatic searches use (the wishlist, Search now, retries), in the order you click them: Usenet first then Torrent, say. None picked follows the global order in Settings > Downloads. RSS sync still runs on the global order's indexer sources, and keeps only releases from the library's own sources. **Torrent category / label** and **Usenet category** give that library's downloads their own category in the client (qBittorrent / SABnzbd / NZBGet category, Deluge / Transmission label); empty uses the client's own. Make the category in the client first: SABnzbd files an unknown one under its default. SoulSync talks to one torrent client and one usenet client (Settings > Downloads), so a library picks between those; two instances of the same client aren't supported.
 
 **Which indexers a library searches.** Open **Indexers** on a library's card to tick the Prowlarr indexers its searches use: private 4K trackers for Movies 4K, say. None ticked searches every indexer (within the Prowlarr allowlist under Settings > Downloads > Sources), as before. The wishlist, Search now, retries, manual search in Get, and RSS sync all follow it (an EXT.to release has no indexer and is kept).
 
 **Searching and upgrading per library.** **Search automatically** off: the wishlist drain and RSS sync leave that library's titles alone, and they're only searched when you click Search now (or Search all missing). **Upgrade what you have** off: titles you already have in that library stop being upgraded toward their profile's cutoff; missing ones are still hunted.
+
+**Where wanted titles go.** On the wishlist, **Libraries…** (once a kind has two libraries) lists every wanted movie or show with the library it files into and why: picked for the title, a library's rule, the 4K profile, or the default. Filter it by library, tick titles and send them to another library, or back to **Automatic** (the rules and the default). It shows the folder, the client categories and the quality profile the next grab gets, and can give the titles that library's profile. A grab already on its way lands where it was headed, and files already in the library stay put (move those from the title's page).
+
+**One library at a time.** Once a kind has two libraries, the library manager has a pill for each beside **All movies** (or **All shows**), with its count. Each library is its own view: its filters, sort and layout are kept, so switching to Stand-Up Comedy and back to Movies finds Movies as you left it. The line beside the pills says how many titles and how much space the library holds, and the selection bar says which library the picked titles are in.
+
+**Scanning one library.** **Scan** in the library manager, and the library list in Tools (beside All Libraries, Movies Only and TV Shows Only), can scan one of your server's libraries on its own: **Incremental update**, **Full refresh** or **Deep scan**. Only that library is read. A deep scan of one library only removes titles whose files all sit in that library's own folders (the way the server sees them), so another library's titles are never marked missing, and nothing is removed when its folders aren't known. The scan names its library and kind while it runs. It waits for any scan already going.
+
+**Renaming one library.** In the library manager, filter to a library and pick titles or files, then **Rename**: only that library's files are read (copies in other libraries are left alone and counted), with the library's template and whether it's its own or the one in Settings. Each change shows the current and new path under the library folder and whether the folder or the file name changes; a file in the way is skipped, never overwritten, and you can untick any file to leave it.
 
 **Filtering by library.** Once a kind has two libraries, the Movies / TV list has a **Library** filter (the library its files sit in, as the last scan saw them), the wishlist has one (a copy's library, else the library picked for the title, else where its last search filed it), and so does the video Downloads list (the library a download files into).
 `
@@ -459,7 +478,7 @@ registerDocsSection({
             body: `
 The **Library** page shows the same library three ways. Pick one with the switch beside the search box:
 
-- **Posters**: the wall, for browsing.
+- **Posters**: the wall, for browsing. **Quality badge** beside the poster size sets where SoulSync's own resolution badge shows: on every poster, **not over overlays** (posters carrying an Overlay Studio overlay keep their own logos clear), or off. It changes the page only, never the poster, and is kept per browser.
 - **Titles**: a table you sort by any column: year, quality, video and audio format, subtitles, size, drive, added date and more. The column button at the right of the header picks which columns show.
 - **Files**: one row per video file, with its path, size, codecs and languages.
 
@@ -565,6 +584,8 @@ Every title has a rich **detail page**:
 
 ![A show detail page with season cards and episode counts](vdet-show.jpg)
 
+**Customize page** (top right) sets how this profile's movie pages, or show pages, are laid out: **Standard** is the cinematic page, **Expanded** gives the backdrop the whole screen and the full story, and **Compact** is a slim header straight to the seasons, episodes and files. Or set each part yourself: the backdrop's height, the title or logo's size, the story (whole, a few lines or hidden) and the ratings, awards, crew and links (shown or hidden). Movies and shows keep their own, each profile keeps its own, and every pick saves at once.
+
 - Hero art, overview, cast & crew
 - Ratings, awards, and a post-credits / stinger flag
 - Format badges (HDR, Dolby Vision, Atmos, channel layout)
@@ -572,7 +593,9 @@ Every title has a rich **detail page**:
 
 Movies and shows can come from either Plex or Jellyfin and render the same way.
 
-The hero keeps one main action: **Play / Resume** on your server when you own it, otherwise **Get**. Trailer and the follow toggle (watchlist for an airing show, wishlist for a movie you don't own) sit beside it, and everything else is in one **More** menu, grouped into **Get**, **Library** (edit details, change poster, sync with server, mark watched, files and match) and **Open on** (IMDb, TMDB, TVDB, Letterboxd, official site). An episode's **⋯** menu marks just that episode watched or unwatched, and the season's **⋯** marks the whole season; both sync to your server like the show-wide toggle.
+The hero keeps one main action: **Play / Resume** in SoulSync's own player when you own it and your profile can play it, otherwise **Get**. A show plays what's up next for you, and the button reads **Resume** when you're part way in. **Play on Plex / Jellyfin** stays beside it and opens the title on your media server. In the episode list, a season's **▶ Play season** (or **Continue season**) starts its first unwatched episode, and an episode's thumbnail plays that episode.
+
+Owned cards on Discover, Search and the Library grid show a **▶** on hover or keyboard focus (always on touch screens) that does the same; the card itself still opens the details. The button only appears for titles with a file on disk that your profile may watch: kids rating limits and hidden libraries apply. Trailer and the follow toggle (watchlist for an airing show, wishlist for a movie you don't own) sit beside it, and everything else is in one **More** menu, grouped into **Get**, **Library** (edit details, change poster, sync with server, mark watched, files and match) and **Open on** (IMDb, TMDB, TVDB, Letterboxd, official site). An episode's **⋯** menu marks just that episode watched or unwatched, and the season's **⋯** marks the whole season; both sync to your server like the show-wide toggle.
 
 The synopsis shows three lines; **More** opens the rest in place. Every score in the ratings row opens its own site (IMDb, Rotten Tomatoes, Metacritic, Trakt, TVmaze, AniList). Below the tabs, cast comes first, then the collection and **More Like This**, videos and photos, then one **About** section with the facts (release, runtime, rating, network, budget, language, the languages subtitles exist in, with the ones you grab listed first), the studios, and keywords. An anime also gets its other names (romaji and Japanese), the studio that animated it, the next episode's countdown while it airs, and a link to each season on AniList, on a search preview too. When TMDB lumps an anime into one long season (Jujutsu Kaisen's 59 episodes), the episode list is split into the seasons TVDB, your server and release names use, from TVDB when you have a key and from AniList's seasons when you don't. If your server numbers the show TMDB's way, SoulSync keeps its numbering. **Where to Watch** shows one tile per service. The side-scrolling rows have arrows when you hover them.
 
@@ -661,6 +684,8 @@ Tick episodes (the box under an episode's number, shown when you point at a row)
 
 **Move to another drive or library…** (in the page's **More** menu, beside a movie's files, and over **Where it lives**) moves the title's files, named by your template. A library can sit on many drives: the main library is its own folder plus your additional folders and the server folders you mapped under Settings > Library > Folders (Video). The window lists each library with every drive it has and the free space on each. Pick another drive of the same library to shift the title there, or another library to move it and file it under that library. New episodes of a show follow it to wherever its files are. It shows how many files move, how much has to be copied to another drive and whether there is room, before anything moves. **More** also has **Rename files…** for every file of the title.
 
+**Moving one copy.** When a movie has more than one file, each file's menu has **Move this copy…**: that file moves, the others (a 4K edition, say) stay where they are, and the movie stays filed where it was. The window offers the destination library's own quality profile when it has one, and warns when a hardlinked file (one a torrent may still seed) would cross to another drive, since the copy there isn't linked any more; a move on the same drive keeps the link. When files move, the media server is asked to look again.
+
 **Where it lives** lists the folders the show's files are in, each with its drive, file count and size. When a show is split, part of it forked off somewhere else, usually an upgrade that couldn't find the original. **Bring together…** asks which folder to keep and shows what would move before anything does: how many files, how much has to be copied because it sits on another drive, and the free space there. Files keep their names and land in that folder's season folders, subtitles go along, and nothing is overwritten. A copy to another drive only takes its real name once it is complete, so a move that is interrupted leaves the original where it was. The move runs in the background; you can close the window, come back to its progress, or stop it after the current file.
 
 **Match** shows the TMDB, IMDb and TVDB ids the title is matched to. **Fix match** searches TMDB (a title, a title and year, or a pasted TMDB id) and re-points the title. The ids are locked, so a library scan can't switch them back, and if your server named the title differently, SoulSync takes TMDB's name and year. **Use the server's match again** undoes it.
@@ -721,6 +746,8 @@ A re-point from the **Matches** list (or **Fix match** in the [library line](#vd
 
 On a TMDB page for something you own but SoulSync didn't recognise, **More → I have this** links it to your copy. An unmatched copy is re-identified as that title on the spot; a copy matched to a different title asks first.
 
+When the copy isn't in the library at all yet, the same dialog has **Locate the file** and **Import a file**. Locate lets you browse your video library folders (or paste a path as SoulSync sees it, which on Docker is the container's path), pick the file and, for a show, the season and episode. It's added as this title where it is: nothing is renamed, moved or copied, and a copy you already have stays beside it. Import takes a finished file from the import folder or a download folder and runs it through the importer as this title: your naming template, the library your rules pick (or one you choose), and the upgrade rules, so a file that isn't better than your copy is refused rather than written over. The original is kept by default (a hardlink where the disk allows, else a copy); pick Move to move it. Both show the file's quality, the copies you have and any problem before anything happens. On a library page the same two are under **More**.
+
 Episodes are treated as facts: a scan that no longer sees an episode **demotes** it to missing rather than deleting the row, so your history and watch state survive server hiccups.
 `
         },
@@ -747,7 +774,7 @@ A title with no profile of its own uses its kind's default: set **New movies use
 | Series type | For |
 |-------------|-----|
 | **Standard** | Regular season/episode shows |
-| **Daily** | Talk shows, soaps — date-based episodes |
+| **Daily** | Talk shows, soaps — date-based episodes. Searched by air date, also by the host's short name the scene uses (\`Jimmy Kimmel 2026.12.15\` for Jimmy Kimmel Live!, \`Seth Meyers\` for Late Night with Seth Meyers), and by id with the date where the indexer supports it. A release under the short name counts only with the exact air date |
 | **Anime** | Absolute numbering and anime-specific matching |
 
 Both the quality profile and series type ride the download pipeline for every future grab and upgrade of that title. See [Quality Profiles & Formats](#vdl-quality).
@@ -920,7 +947,11 @@ The **Downloads** page is the mission-control view for video acquisition. Every 
 4. **Organize** — finished files are renamed and moved into your library according to your [organization settings](#vdl-organize), then your media server is told to scan.
 :::
 
-**Torrents keep seeding without taking the disk twice.** A torrent's file is never moved out from under your client. With **Hardlink torrents instead of copying** on (Settings > Library > Video organization, on by default), it goes into your library as a hardlink: the library and the torrent share one file, so a 40 GB film uses 40 GB, not 80. When the seeding rules later remove the torrent's data, the library keeps the film. A hardlink needs the download and library folders on the same drive (in Docker, one mount holding both); when they aren't, the file is copied like before.
+**Torrents keep seeding without taking the disk twice.** A torrent's file is never moved out from under your client. With **Hardlink torrents instead of copying** on (Settings > Library > Video organization, on by default), it goes into your library as a hardlink: the library and the torrent share one file, so a 40 GB film uses 40 GB, not 80. When the seeding rules later remove the torrent's data, the library keeps the film. A hardlink needs the download and library folders on one mount. In Docker that means one volume holding both (\`-v /data:/data\`, with the torrents in \`/data/torrents\` and the library in \`/data/media\`): two volumes (\`-v /data/torrents:/downloads -v /data/media:/library\`) are two mounts even on one disk, and a link between them can't be made. Then the file is copied, and SoulSync says so: the setting's row shows *Hardlinks aren't possible here: /downloads and /library are on different mounts. Mount a common parent folder into the container.*, Help & health lists **Torrents are copied, not hardlinked**, and the log says it once per pair of folders.
+
+**Check hardlinks** (under the setting) makes a real hardlink from the download folder into each library folder and says whether it worked. Leave the folder box empty to test the folder your last torrent came from (or your path mappings), or type the folder your client saves to as SoulSync sees it.
+
+Each finished download says how it went in: open it on the Downloads page and **Placed** reads *Hardlinked*, *Copied* (with why) or *Moved*. A hardlinked film shows up in both the torrent folder and the library: that's one file under two names, not two copies. \`ls -li\` shows the same inode number on both, and \`du\` counts it once.
 
 > [!NOTE]
 > Grabbing from the download modal's read-only lookups is open to any video-enabled profile. Actions that actually start a download require the profile's **download permission**; changing profiles, formats, and client config is admin-only.
@@ -961,6 +992,14 @@ For dubbed or MULTI copies, pick one or more **audio languages** on the profile 
 - **Require**: a release tagged only with other languages is skipped.
 
 The scene only tags audio that isn't English, so a release with no language tag reads as English. With English on your list it counts as a match and is never ranked below one that spells out ENGLISH. With only other languages on your list it's the English original, so Prefer ranks it below a dub and Require skips it. Subtitle-only tags like VOSTFR or SUBFRENCH never count as audio.
+
+For shows and films first made in another language, a few more settings under the languages (all off until you change them):
+
+- **No language tag**: **Unknown** stops an untagged release from counting as English, so it gets no head start and the file decides
+- **MULTI / dual audio**: **Unknown** does the same for MULTI, which never says which tracks it has
+- **Original audio with subtitles**: when your language isn't out, the original audio with full subtitles in the language you pick is acceptable. It ranks below a release in your language, and Require doesn't skip it
+- **Language before quality**: a release in your language beats a better quality tier. Size caps, rejects and enabled tiers still apply
+- **Check the file after download**: the file's own audio and subtitle tracks are read before it's filed. One with neither your language nor the fallback isn't filed: the wish stays wanted, that release is skipped next time, and the file waits on the **Import** page for a look. A forced subtitle track (signs and foreign lines only) doesn't count, subtitles that came with the release do, and so do ones SoulSync fetches when subtitle downloads are on for that language
 
 ## How releases are ranked
 
@@ -1047,9 +1086,20 @@ When SABnzbd or the torrent client reports a movie or episode as failed, or a to
 
 The replaced job is taken out of the client with its partial files, so a stalled torrent doesn't keep going next to its replacement; one it gave up on stays for you to look at. A job the client simply lost (deleted by hand, connection trouble) isn't treated as a bad release. **Cancel** on a torrent or usenet download takes it out of the client too. Turn it off with **When a video download fails, grab the next best release** in Settings, on the usenet client's card.
 
+**Releases that hold programs.** A torrent whose files include a program or shortcut (an \`.exe\`, \`.lnk\`, \`.zipx\`, \`.bat\`, \`.scr\`, \`.msi\`…) is malware dressed as a release. It's refused before it reaches the client, from the .torrent's own file list: blocklisted, and the next release grabbed. SoulSync only ever imports video files, so one never reached your library, but it used to download whole first. On by default; **Refuse releases that hold programs or shortcuts** in Settings > Downloads turns it off. A magnet has no file list until the client fetches it, so it goes through as before. A "visit our site" \`.url\` or a \`.txt\` doesn't count. A full Blu-ray or DVD disc image (a BDMV or VIDEO_TS folder) is refused as well, named as a disc image rather than malware, since SoulSync can't import one.
+
+**Downloads that crawl.** The stall check catches a download that stops. **Give up on downloads slower than** (KB/s) and **Or that would take longer than** (hours) catch one that keeps crawling: a torrent or usenet job under the speed, or with its time left past the limit, for half an hour straight goes to the next release like a failed one (the 5-in-2-days limit applies). Both 0 (off) by default; a dip back up, pausing the job, or a restart of SoulSync starts the half hour again. SABnzbd doesn't report each job's own speed, so the speed floor never applies to SABnzbd jobs (the time limit does).
+
+**Download cleanup** (Tools > Management, admins) holds the rest:
+
+- **Orphaned downloads.** Files and folders in your torrent clients' download folders that none of your clients claims any more: a torrent removed without its data, a cancelled grab, a client set up again. Every client's torrents count together, so two clients sharing a folder never take each other's files, and a file still downloading under its \`.!qB\` or \`.part\` name belongs to its torrent. **Find** lists them (name, size, age, folder), touches nothing and ticks nothing: you pick what goes. **Recycle** moves it into a \`.soulsync_recycle\` folder inside that download folder, never a delete; the daily **Empty recycle bin** pass clears it after the recycle keep days, and **Put back** returns one until then. Only entries unchanged for the days you pick (14 by default). Never taken: a download SoulSync is still working on, a folder a client uses (its default, temp or incomplete folder, a category or label folder, any torrent's own folder) or anything holding one, and other apps' folders in a shared download folder (Soulseek, usenet, music downloads, your libraries). A download folder that is, or sits inside, one of those other folders (the shared default where Soulseek and torrents use one folder, or a torrent saved into a library) isn't looked in at all. A client's paths are read only as they are, through the completed path you set for that client, or through a remote path mapping in Settings > Downloads, never guessed. Find lists each folder it didn't look in and what it's shared with, and names any finished torrent your client says is in error (its files gone or its disk unreadable; tracker warnings don't count), so you can remove it there if its files are gone. A client you never set up (no address) is skipped. If any client can't be asked what it has (or is set up without its address), a torrent doesn't say where it's saved or its folder can't be reached, or a finished torrent isn't in the folder its path points to, nothing is judged at all and Find says why. The **Orphaned Downloads** job in Library Maintenance does the same on a schedule; it's off until you switch it on.
+- **Never touch.** Release names (or a whole word of one, like a group), trackers or indexers, client categories and torrent hashes, one a line. A release that matches is never refused for holding programs, never given up on as slow or stalled, and its files are never taken as orphaned. Empty by default.
+
 ## Recycle bin
 
 When an upgrade replaces an existing file, the old file isn't deleted outright — it lands in a **recycle bin** first. If the "upgrade" turns out to be worse, you can recover the original.
+
+The bin is a hidden \`.ss_recycle\` folder inside each library, with \`.plexignore\`, \`.ignore\` and \`.ndignore\` files in it so Plex, Jellyfin and Navidrome skip it. SoulSync's own scans never read it, or its other working folders, as media. A visible \`ss_recycle\` folder from an older version is moved into the hidden one the first time the bin is read, entry by entry, so nothing is lost and restore still works. A title your media server already indexed from the old folder (a show called "Ss Recycle") is forgotten at the next scan; its files stay in the bin. If you set your own recycle folder, keep it outside every folder your media server scans: SoulSync doesn't write ignore files into a folder you chose.
 
 > [!NOTE]
 > Blocklist management is admin-gated, since it affects what the whole server will download.
@@ -1140,6 +1190,16 @@ Every poster on the video side (Search, Discover, people, studios, More like thi
 The detail page shows the same thing above its buttons, with how far a download is, what each season has for a show, and who asked. Admins see names; members see their own ask and "someone" for everyone else's. **Your requests** there opens the Requests page, where you can follow every ask you made.
 
 Asking for something already on its way is refused, so the queue never gets a duplicate. If someone else already asked and it's still waiting, **Ask too** adds you to that request (it doesn't use up your request limit) so you hear when it's decided. The Seerr compatible API reports the same status.
+
+## Once it's here, and while it's not
+
+A request is for the title, not for a quality. A movie or an episode reads **In your library** as soon as its file is there, and moves to **Available**. When the file came in below its quality profile's cutoff, the profile keeps looking for a better copy: the row says **In your library · looking for a better copy**, and that search is the upgrade, not the request. A show request counts the seasons it asked for (every season when it asked for none), and an episode that already has its file isn't counted as missing while its upgrade is looked for.
+
+An approved request goes onto the wishlist of whoever asked, where the wishlist automation searches it and retries it until it lands. A show arrives once an episode of the seasons it asked for has its file. If a movie or episode request's wish drops off the wishlist without its asker taking it off (a library change, say), it's put back once, still held when it was approved to be picked by hand, and the request's history says **Back on the wishlist**; the wishlist automation does this on its own runs. A request that gave up stays given up.
+
+Taking an approved request's title off your own wishlist stops it: it isn't put back, it reads **Taken off the wishlist** with no next search, and its history says so. One that dropped off again after its one put-back reads **No longer on the wishlist**. Withdrawing an approved request that hasn't arrived takes its wish off the asker's wishlist too, unless another of their requests still wants the title.
+
+Admins and moderators see every profile's wishlist: on **Wishlist**, set **Whose** to **Everyone's**. Each title shows once, with whose wishlists it's on and who asked for it (and **via Seerr** when it came from there), and a request held for a release pick has its own **Waiting for a pick** group. From that view you can **Search now** or **Pick a release** for a title (on its panel, or on the poster when you hover it): the search runs for the person who wants it, into their library with their quality profile, and when several people want it the panel asks **For** whom. Removing stays with each person's own view, or the request on **Requests**. A member sees only their own asks named.
 `
         },
     ]
@@ -1479,7 +1539,11 @@ registerDocsSection({
 
 ![Overlay Studio: badge templates with per-type settings for movies, shows, seasons and episodes](vtool-overlays.jpg)
 
-When you want the originals back, the **cleanup** tool removes overlays again.
+**Status** reads one word whatever the provider calls it: **Airing** (a season is mid-run: an episode came out in the last 14 days and the next one is due within 14), **Returning** (renewed or continuing, between seasons), **Upcoming** (planned, in production or nothing out yet), **Ended**, **Canceled**, and **Released** for movies. TMDB's "Returning Series" and TVDB's "continuing" both read as Returning, so a layer shown only when Status is Returning appears on every such show. Airing is worked out from the episodes' air dates each time overlays are applied, so with Auto-Update Overlays on a banner moves from Airing to Returning on its own when a season ends. It needs the next episode on record in the show's episode list (the one the calendar uses); until it is, the show reads as Returning. A template with no rule on Airing treats an airing show as Returning, so templates made before Airing existed keep their banners. A status logo can be named for either word (returning.png or returning_series.png). The stored status is never changed.
+
+**Rendered** (over the canvas) shows the poster as it gets written: a layer whose rule doesn't match the sample or the real title you picked, and a badge with nothing to show (no Rotten Tomatoes score, say), are hidden instead of faded. They stay in the Layers panel and nothing about the template changes. **On real titles** draws your template on a few library posters with each title's own data, the way it's applied; switch it to **Sample values** to fill what a title doesn't have and see the whole design. Gallery cards use sample values.
+
+When you want the originals back, the **cleanup** tool removes overlays again. Applying, removing or resetting an overlay also updates the poster on SoulSync's own pages, no scan needed.
 
 > [!WARNING]
 > The Overlay Studio is a management surface — **admin-only** for both reads and writes.
@@ -1504,6 +1568,29 @@ Then **sync** them to your server as Plex **Collections** or Jellyfin **BoxSets*
 The manager shows you what's *missing* from a collection — and lets you **wishlist the gaps in one click**. You can also import/export collection definitions and **adopt** collections that already exist on the server.
 
 A list collection (franchise, universe, chart, keyword or imported list) can also **wishlist its missing titles on every sync** — the *Wishlist members I don't own* box in the editor, or *Wishlist the movies I'm missing* when creating from a preset pack. It's always off unless you tick it, and the picker tells you how many titles that means before you create anything. Imported collections always land with it off.
+
+## Artwork
+
+Each collection's card shows art from one of four **sources**, picked in the editor under *Presentation*, *Artwork source*:
+
+- **Follow server**: the poster your server shows for the collection, a custom or Kometa poster included. When you change it on the server, the card follows on the next sync. On Plex, a collection with no poster chosen shows Plex's own member composite.
+- **Automatic**: a poster chosen on the server when there is one, else the SoulSync collage.
+- **Generated**: the SoulSync collage (or the real franchise, studio or director art, the *Auto artwork* button). Rendering one in the editor switches the source to Generated.
+- **Custom**: a poster URL you set by hand (*Custom poster URL*). Typing one switches the source to Custom, and syncs and refreshes keep it. It's kept in its own slot, apart from the collage, so switching between Custom and Generated loses neither.
+
+**Default** is Follow server for collections you **adopted** from the server, Generated for collections SoulSync made, and Custom when a poster URL was set by hand. The default for adopted collections can be changed in *More*, *Artwork from server*. The editor shows which source is active and what the card is showing.
+
+The source only decides what SoulSync shows. Choosing one **never uploads anything to the server**: an adopted collection's poster on Plex or Jellyfin is never touched. Only collections SoulSync made push their Generated or Custom poster to the server on sync, as before, and Generated only ever pushes the collage, never a hand-set URL.
+
+An adopted collection keeps the server's own presentation too. Adopting reads its sort order and summary from the server, and a sync only sends the sort, summary, pin or mode you changed in SoulSync afterwards. An adopted collection you don't edit is never written to.
+
+The nightly sync's poster pass shares the lock with *Artwork from server*: while a manual refresh runs, the sync skips its pass, and its progress shows the same way.
+
+**Artwork from server** (*More*, *Artwork from server*) reads the current poster of every collection linked to your server, in one go: all collections or the ones you selected, movies, shows or both, and optionally only the ones with missing artwork or a generated collage. *Preview* shows what would update, what's unchanged and what's skipped and why, without downloading anything. *Refresh artwork* then runs in the background with live progress, and lists every collection that was updated, skipped or failed, with the reason and a *Retry failed* button. Posters set by hand are left alone unless you tick *Also replace posters set by hand*. If the server can't be reached or a download fails, the last good poster is kept. Nothing is written to the server, and members and rules are never touched. A collection's editor has a *From server* button for just that one.
+
+Changes are spotted cheaply: one listing of the server gives each collection's poster key (Plex's thumb path with its timestamp, Jellyfin's image tag), and only a poster whose key moved is downloaded. A second run with unchanged posters downloads and changes nothing. The images are cached beside the video database in *video_poster_assets/collections*.
+
+The bulk *Refresh artwork* (re-render the SoulSync collages) only renders collections whose source is Generated, or Follow server and Automatic ones whose server has no poster.
 
 ## Home and the Guide
 
@@ -1535,7 +1622,7 @@ Each collection hands a title to the wishlist **once**. Remove it from the wishl
 
 The video **Tools** page is the same page as music's: **Findings**, **Jobs** and **History** for library maintenance (admins only), and **Tools** (Library Scan, Server Scan, the Overlay and Collection Studios, Backups and Mass Rename). Findings work the same way on both sides, see [Repair & Maintenance](#dash-repair).
 
-On the video side, **Fix all safe** only runs fixes that change SoulSync's own data. Anything that renames or recycles a file (Naming, Watched Cleanup) or starts a download (Missing Episodes, Collections, Quality Upgrades, Broken Files) is left for you to fix by type, and a file-changing fix asks before it runs. Duplicate Copies stays review-only.
+On the video side, **Fix all safe** only runs fixes that change SoulSync's own data. Anything that renames or recycles a file (Naming, Watched Cleanup) or starts a download (Missing Episodes, Collections, Quality Upgrades, Broken Files, Missing Subtitles), and Wrong Matches (which title a file is, your call), is left for you to fix by type, and a file-changing fix asks before it runs. Duplicate Copies stays review-only.
 
 | Job | What it scans | What approving a finding does |
 |-----|---------------|------------------------------|
@@ -1581,6 +1668,18 @@ The score mixes five signals, each also 0 to 100. A signal with no data counts a
 > [!NOTE]
 > The first start after upgrading re-queues every already-enriched title once for the Trakt and streaming data Shelf Life reads. The enrichment page shows those titles as pending for a few hours on a big library. That is expected; nothing broke.
 
+### Leaving Soon
+
+**Leaving Soon** (Tools > Management, admins) is the loop Maintainerr runs: rules put titles nobody watches on a dated list, everyone gets a grace period to watch them, then each leaves the way its rule says. It's **off until you switch it on**, and a new rule starts off.
+
+- **Rules.** A rule is for movies or for shows and matches every condition or any. The conditions are the smart collection ones (genre, year, ratings, studio or network, content rating, date added, released, watched, resolution, ...) plus **Last watched** (never, in the last N days, not in the last N days; the server's watch and every profile's own), **Date added more than N days ago**, **Size (GB)**, **Library** (any library its files sit in) and **Requested**.
+- **Never picked:** a locked title (the padlock), one marked **Keep**, one someone is part-way through, one requested and not watched yet by whoever asked (someone else watching it doesn't count), and one with an approved request that hasn't been marked arrived yet.
+- **The date.** A picked title gets a date, its rule's **grace period** (1 to 365 days) from now. It's on its page ("Leaving Jan 3"), in a **Leaving Soon (SoulSync)** collection SoulSync keeps on Plex or Jellyfin (taken off the server again when you switch Leaving Soon off), and someone who has been watching a show on the list lately gets the leaving-soon notification with the date (starting a movie already keeps it). The date is kept as a real date, so a restart never moves it. A longer grace period on the rule moves its dates out; a shorter one moves them in, but never closer than 3 days away. Changing a rule from unfollowing or unwishing to deleting gives its titles a fresh full grace period from that day, and the notification goes out again with the new date.
+- **Kept.** Until the date a title comes off the list when anyone watches, starts or requests it, it's locked or marked Keep, it no longer matches its rule, or its rule is switched off or deleted. **Keep** on the list keeps it for good: no rule takes it again.
+- **At the date** it's checked once more, and SoulSync asks Plex or Jellyfin what's playing: a title someone is watching right then stays, and when the server can't be asked everything waits for the next run. Then its rule's action happens: **Delete to the recycle bin** (never a permanent delete: with the recycle bin off, or a folder with nowhere to be recycled to, nothing is touched and the list says why), **Stop following it**, or **Take it off the wishlist** (its downloads cancelled too; a show stays followed, that's Stop following). **Stop following** a show unfollows it for every profile and stops hunting its episodes; Undo puts both back. A request is never declined because a title left on a schedule. A torrent your client already had before SoulSync grabbed it never loses its files when SoulSync removes it, whether that's a slow download, Delete Title or the Downloads page. A rule limited to one library (a **Library** condition) takes only that library's version: a movie in 1080p and 4K loses just the one the rule is about, and the wishlist entry hunting that version goes too, so it isn't grabbed straight back. In a match-any rule the libraries it names count the same way. Otherwise the whole title goes, the way Delete Title does it. Who's watching is asked again right before each title.
+- **Undo.** A title that went to the recycle bin is put back where it was, and an unfollowed one is followed again; either way it's marked Keep. A version that left on its own is back in the library at once, with its wishlist entry. A whole title comes back with the next scan, and its follows and wishlist entries are put back once that scan has read it in, so nothing downloads it again in between. A removal that stopped part way can be undone too. Undo works while the recycle bin still holds the files (**recycle keep days** in Settings, 7 unless you changed it). A wishlist that was cleared by the Take it off the wishlist action can't be put back.
+- **Preview** is a dry run: every title a rule (or every rule that's on) would put on the list now and its date, with nothing changed. **Run now** does one pass; otherwise it runs every 6 hours.
+
 > [!TIP]
 > Run maintenance after big imports or server migrations. It's the fastest way to reconcile the database with what's actually on disk.
 `
@@ -1606,11 +1705,13 @@ From the Enrichment view you can:
         {
             id: 'vtool-activity',
             title: 'Server Activity',
-            lede: 'What is playing on Plex and Jellyfin, how it plays and why, with your own play history and stats.',
+            lede: 'What is playing on Plex, Jellyfin, the player and in games, how it plays and why, with your own play history and stats.',
             body: `
 The **activity button** at the bottom right opens Server Activity from any page. It is one drawer with three tabs. Only admins see it: the button, the drawer and its endpoints are hidden from other profiles.
 
 **Now playing** shows the server at a glance (streams, bandwidth against your upload, transcoders and CPU, and a 10 minute bandwidth line), then one card per stream. A card says who is playing what, on which device and from where, and how it plays: **Direct Play**, **Direct Stream** or **Transcode**. Open a card to see the file next to what is being sent, the reason it is converted in plain words (marked when SoulSync worked it out because Plex gives none), and the transcoder, connection, player and session. Music shows the audio quality, and audiobooks show the chapter and the whole book. From an open card you can **stop the stream with a message** on Plex (needs Plex Pass) and Jellyfin, **send a message** on Jellyfin, and open the title in SoulSync.
+
+**Game streams** show here too: the game and its system (GTA San Andreas · PS2), its box art, who is playing and on which device, how long, and whether it is playing, paused or **waiting for viewer** (the game is up and its player hasn't connected yet). Where a video says how it plays, a game shows the game host's own numbers: the frame rate it emulates at against the game's own, the frame rate it sends, the encoder and the GPU. **Stop game** runs the game's own Exit: SoulSync saves the game first (Instant Resume and the memory card), then ends it, and the web player says **Session ended.** A game can't show a message, so the stop sheet has none. Game streams don't go in History or Stats.
 
 **History** and **Stats** widen the drawer. History is SoulSync's own play log: how long, how well and from where, with back to back episodes and album tracks folded into one row that opens to a timeline. Filter by kind, person, playback, server, dates or search. Plex's own history fills in the time before SoulSync started recording. **Stats** sums up 7 days, 30 days, 90 days or a year: hours per day, how plays played and why they were converted, when people play, players, places, people and the most played films, shows, artists and books.
 
@@ -1660,6 +1761,8 @@ Imports go through the same importer a finished download uses: your naming templ
 > [!TIP]
 > Tick **Import sure matches automatically** and a sure match is imported on its own once it has finished copying in, like the music side's auto-import. Anything SoulSync isn't sure about waits for you.
 
+> Tick **Pick up torrents added to the client by hand** and a torrent you add yourself to SoulSync's video category in the download client (or a library's own category) shows on Downloads and is imported like one SoulSync grabbed, into that library. Only a sure match is taken; anything else is listed under the switch for you to import by hand. Torrents in other categories are never looked at, and a picked-up torrent's files are never deleted, so it keeps seeding.
+
 > [!NOTE]
 > Keep the import folder apart from your download folder. Imported files leave the folder; what's left (an nfo, a sample) stays for you to clear.
 `
@@ -1672,7 +1775,19 @@ Imports go through the same importer a finished download uses: your naming templ
 When a completed download (or an import folder file) can't be placed into the library automatically (a sample, a wrong episode, not an upgrade), it lands under **Needs a hand** on the Import page. From there you can:
 
 - **Place** it manually into the correct title, or
+- **Place a whole pack**: a season or complete-series pack opens on **Whole pack**. Pick the show (and a season, or leave it blank for every season) and every file is matched to its episode by its file name, or
 - **Dismiss** it if it doesn't belong in your library.
+
+**A pack that holds more than episodes.** Some packs carry the whole show: every season, the specials, the movies and a bonus folder (*South Park - S01 à S28 + Films + Bonus*). Each file goes where it belongs:
+
+- **Episodes** go to the show, season by season. When the release's name covers several seasons (S01 à S28, Saisons 1 à 5, COMPLETE, INTEGRALE) and you grabbed it from one season's search, the other seasons go in when you follow them: monitored in your library, or with an episode on your wishlist. The rest stay in the download, and the row lists them as not monitored. A season you pick yourself under **Whole pack** in Needs a hand stays that season. Anime and daily shows are numbered by the show's episode list (\`One Piece - 1071\`, a date), never mistaken for movies. Absolute numbers are read only for an anime show, or a pack with no SxxEyy names at all, and never in a Films folder: a movie called \`Show 2\` is not episode 2, and a file that names its SxxEyy always keeps that slot. A dated file whose date isn't in the show's list, and a special or OVA (\`Christmas Special 2\`), are never read by their numbers: they stay in the download, counted on the row.
+- **Specials** (S00E03, or a numbered file in a Bonus folder) go to season 0 when you follow season 0, or when you place the pack by hand.
+- **Movies**: a file with no episode number but a title and a year in its name (\`Films/South Park Bigger Longer and Uncut (1999).mkv\`) is looked up on TMDB. Only a confident match counts: one result with that name and a year within one. It is then imported as that movie, with your movie naming, into your movie library, and gets its own row on the Downloads page. A movie with no year in its name, no confident match, or TMDB not set up waits in **Needs a hand** as its own movie row (once, however often the pack is placed), the file left where it is. A file named like the show itself, a name ending in an episode number (\`Show - 12\`), or a run of more than three year-named files outside a Films folder is never taken for a movie, and one pack looks up at most six movies.
+- **Extras** (Bonus, Extras, Featurettes, Behind The Scenes, Deleted Scenes, Trailers) go into the show's folder, in the extras folders Plex and Jellyfin read: \`Featurettes\`, \`Behind The Scenes\`, \`Deleted Scenes\`, \`Trailers\`, and \`Other\` for bonus and extras. A torrent's extras are hardlinked like its episodes. Two extras with one name (a Making of in two seasons) both go in, the second as \`Making of (2)\`. When no episode of the show went in, there's no show folder to put them in: they stay in the download and the row says so. Samples are still skipped, inside an Extras folder too.
+
+Open the pack's row on the Downloads page to see what went where: **In the library** (episodes, specials, movies, extras), **Movies**, **Extras**, **Needs a hand** and **Not placed**, each with the file and why.
+
+A download you added to the client yourself can be matched from **Downloads → Clients → Match & import**. Pick **Whole show** for a complete-series pack (INTEGRALE, COMPLETE, S01-S05): no season or episode to choose, each file is matched by its name.
 
 > [!NOTE]
 > Placing files changes the library on disk, so the Import page is **admin-only**.
@@ -1883,6 +1998,8 @@ Base path: \`/api/video\`. **Admin-only** for every method.
 | GET/POST/PUT/DELETE | \`/collections...\` | Collection CRUD, presets, preview, members, missing |
 | POST | \`/collections/{id}/sync\`, \`/collections/sync\`, \`/collections/server/adopt\` | Sync collections to Plex/Jellyfin; adopt existing |
 | POST | \`/collections/{id}/wishlist_missing\`, \`/collections/posters/regenerate\` | Wishlist gaps; regenerate posters |
+| GET/PUT | \`/collections/artwork/default\` | The artwork source adopted collections default to |
+| POST | \`/collections/artwork/server/preview\`, \`/collections/artwork/server/refresh\` · GET \`/collections/artwork/server/status\` | Artwork from server: preview, start the background refresh, follow it |
 | GET/POST/PUT | \`/repair/jobs...\`, \`/repair/status\`, \`/repair/toggle\`, \`/repair/pause\`, \`/repair/resume\` | Library Maintenance jobs & scheduler |
 | GET/POST | \`/repair/findings...\` | Findings: list (type, search, sort), counts, fix, resolve, dismiss, reopen, bulk, clear |
 | GET | \`/repair/findings/groups\`, \`/repair/finding-types\` | Findings folded by type; the type catalog (label, verb, fixable, touches files, downloads) |
@@ -1955,6 +2072,15 @@ The library grid's multi-select action bar. Items go through the same edit-and-l
 | GET | \`/bulk/status\` | Job state (polling fallback for the bell) | admin |
 
 Bulk actions: \`content_rating\`, \`genre_add\`, \`genre_remove\`, \`monitored\`, \`watched\`, \`refresh_art\`. The \`collection_add\` action runs **inline** (one write, no job) and needs \`kind\` \`movie\`/\`show\` plus \`params.collection_id\`.
+
+## Hardlink check
+
+Whether a seeding torrent can go into the library as a hardlink (#2763). **Admin-only.**
+
+| Method | Path | Purpose |
+|--------|------|---------|
+| GET | \`/organization/hardlinks\` | What the last torrent import did: \`{success, last: {ok, message, download_dir, library_dir} or null}\` (#2763) |
+| POST | \`/organization/hardlinks/check\` | Make a real hardlink from each download folder into each library folder: \`{download_dir?}\` → \`{success, ok, results: [{ok, message, download_dir, library_dir, download_mount, library_mount, error}]}\` |
 
 ## Mass rename
 

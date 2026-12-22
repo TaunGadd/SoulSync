@@ -9,6 +9,7 @@ server, like the Poster Manager push).
 
 from __future__ import annotations
 
+import json
 import threading
 import time
 
@@ -106,9 +107,11 @@ def fetch_clean_base(db, kind: str, item_id: int, *, external=None, tmdb=None, s
     return server()
 
 
-def _render_for_item(db, definition: dict, pick: dict) -> bytes | None:
+def _render_for_item(db, definition: dict, pick: dict, *, real_only: bool = False) -> bytes | None:
     """Render a template onto one real title's clean TMDB poster with that title's
-    real data (representative fallbacks fill gaps). None if the title has no art."""
+    real data. Representative fallbacks fill its gaps unless ``real_only``: then
+    a value the title doesn't have stays missing and its badge isn't drawn,
+    exactly as apply writes it (#2495). None if the title has no art."""
     from .compositor import _THUMB_SAMPLE, render_overlay
     if not pick or not pick.get("tmdb_id"):
         return None
@@ -122,10 +125,14 @@ def _render_for_item(db, definition: dict, pick: dict) -> bytes | None:
     base = _fetch_external(posters[0].get("thumb") or posters[0].get("full"))
     if not base:
         return None
-    sample = dict(_THUMB_SAMPLE)
-    for k, v in (db.overlay_sample_data(pick["kind"], pick["id"]) or {}).items():
-        if v not in (None, ""):
-            sample[k] = v          # real values win; representative defaults fill gaps
+    real = db.overlay_sample_data(pick["kind"], pick["id"]) or {}
+    if real_only:
+        sample = dict(real)
+    else:
+        sample = dict(_THUMB_SAMPLE)
+        for k, v in real.items():
+            if v not in (None, ""):
+                sample[k] = v      # real values win; representative defaults fill gaps
     try:
         return render_overlay(base, definition or {}, sample)
     except Exception:
@@ -139,16 +146,19 @@ def preview_thumbnail(db, definition: dict) -> bytes | None:
     return _render_for_item(db, definition, db.random_overlay_preview_item())
 
 
-def preview_filmstrip(db, definition: dict, n: int = 4) -> list:
+def preview_filmstrip(db, definition: dict, n: int = 4, *, real_only: bool = True) -> list:
     """Render a template onto N distinct real titles (base64 data URIs + titles) so
     the editor can show it holds across varying real data — a 4K blockbuster with
-    every badge, an SD show with almost none. Skips titles that fail to render."""
+    every badge, an SD show with almost none. Skips titles that fail to render.
+    ``real_only`` (the default) draws only what each title really has, as apply
+    does; off, sample values fill its gaps to show off the design (#2495)."""
     import base64
     frames = []
     for pick in (db.random_overlay_preview_items(n) or []):
-        data = _render_for_item(db, definition, pick)
+        data = _render_for_item(db, definition, pick, real_only=real_only)
         if data:
             frames.append({"title": pick.get("title"), "kind": pick.get("kind"),
+                           "real_only": real_only,
                            "data_uri": "data:image/jpeg;base64," + base64.b64encode(data).decode("ascii")})
     return frames
 
@@ -214,10 +224,66 @@ def push_poster_bytes(db, kind: str, item_id: int, jpeg: bytes, delete_key=None)
         res = set_video_poster(tgt["server_id"], image_bytes=jpeg, kind=kind, delete_key=delete_key)
         if not res.get("ok"):
             return None
+        refresh_local_poster(db, kind, item_id, tgt.get("server_id"), res.get("thumb"))
         return res.get("poster_key") or "ok"   # always truthy on success (Jellyfin has no key)
     except Exception:
         logger.warning("push_poster_bytes failed for %s %s", kind, item_id, exc_info=True)
         return None
+
+
+# an overlay run collects the cached copies to forget and drops them once at
+# the end (poster_refresh_batch), instead of a pass over the cache per poster
+_forget_batch = None
+
+
+class poster_refresh_batch:
+    """``with poster_refresh_batch():`` around a run of pushes"""
+
+    def __enter__(self):
+        global _forget_batch
+        self._outer = _forget_batch
+        if _forget_batch is None:
+            _forget_batch = set()
+        return self
+
+    def __exit__(self, *exc):
+        global _forget_batch
+        if self._outer is None:
+            pending, _forget_batch = _forget_batch, None
+            if pending:
+                try:
+                    from core.image_cache import get_image_cache
+                    get_image_cache().forget_matching(pending)
+                except Exception:   # noqa: BLE001 - best-effort
+                    logger.debug("batched poster cache forget failed", exc_info=True)
+        return False
+
+
+def refresh_local_poster(db, kind: str, item_id: int, server_id=None, new_thumb=None) -> None:
+    """SoulSync's own pages show the poster just pushed (#2491): apply, remove
+    and reset all come through push_poster_bytes. the title follows the server's
+    new thumb path (plex), and every cached copy of its old poster, each size,
+    is forgotten so the next view fetches the new art. only this title's poster;
+    best-effort, a push never fails over it."""
+    try:
+        ref = db.get_art_ref(kind, item_id, "poster") or {}
+        old = str(ref.get("poster_url") or "")
+        fragments = set()
+        if old.startswith("/"):
+            from urllib.parse import quote
+            fragments.update({old, quote(old, safe="")})
+        sid = server_id or ref.get("server_id")
+        if sid and str(ref.get("server_source") or "") == "jellyfin":
+            fragments.add(f"/Items/{sid}/Images/Primary")
+        if new_thumb and new_thumb != old:
+            db.set_server_poster_path(kind, item_id, new_thumb)
+        if fragments and _forget_batch is not None:
+            _forget_batch.update(fragments)
+        elif fragments:
+            from core.image_cache import get_image_cache
+            get_image_cache().forget_matching(fragments)
+    except Exception:   # noqa: BLE001 - the server has the new art; ours catches up on a scan
+        logger.debug("local poster refresh failed for %s %s", kind, item_id, exc_info=True)
 
 
 class OverlayApplyService:
@@ -284,8 +350,14 @@ class OverlayApplyService:
 
 # ── single background job with progress ───────────────────────────────────────
 _JOB = {"running": False, "phase": "idle", "mode": None,
-        "done": 0, "total": 0, "applied": 0, "skipped": 0, "failed": 0, "title": None, "error": None}
+        "done": 0, "total": 0, "applied": 0, "skipped": 0, "failed": 0, "title": None, "error": None,
+        "started_at": None, "finished_at": None, "failures": [], "cancelled": False}
 _lock = threading.Lock()
+# a run stops between items when asked (#2718)
+_CANCEL = threading.Event()
+# the failures a run keeps, with their reasons, for the page and a retry
+MAX_FAILURES_KEPT = 500
+LAST_RUN_FILE = "_last_run.json"
 
 # Live progress over socketio (wired at startup via set_overlay_progress_emitter).
 # Throttled to ~1/s so a 100k-item run doesn't flood the socket; phase changes
@@ -313,9 +385,66 @@ def _emit_progress(force=False) -> None:
 
 
 def _reset(mode):
+    _CANCEL.clear()
     _JOB.update(running=True, phase="starting", mode=mode, done=0, total=0,
-                applied=0, skipped=0, failed=0, title=None, error=None)
+                applied=0, skipped=0, failed=0, title=None, error=None,
+                started_at=time.time(), finished_at=None, failures=[], cancelled=False)
     _emit_progress(force=True)
+
+
+def _note_failure(failure) -> None:
+    if failure and len(_JOB["failures"]) < MAX_FAILURES_KEPT:
+        _JOB["failures"].append(failure)
+
+
+def _take_progress(p) -> None:
+    """a progress report into the job: its failure, when it has one, kept"""
+    p = dict(p)
+    _note_failure(p.pop("failure", None))
+    _JOB.update(p)
+
+
+#: told when a run is over, with its outcome: the Activity view keeps it in
+#: its history (#2769). set at startup; it must return at once
+on_finish = None
+
+
+def _finish() -> None:
+    """the run is over: its time, and its outcome kept for the page (#2718),
+    on disk so a restart doesn't lose it"""
+    if _CANCEL.is_set() and _JOB.get("phase") not in ("error",):
+        _JOB.update(phase="cancelled", cancelled=True)
+    _JOB.update(running=False, finished_at=time.time(), title=None)
+    hook = on_finish
+    if hook is not None:
+        try:
+            hook({k: v for k, v in _JOB.items() if k != "failures"})
+        except Exception:  # noqa: BLE001 - history is a nicety
+            logger.debug("overlay finish hook failed", exc_info=True)
+    try:
+        path = AssetStore.default().root / LAST_RUN_FILE
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(_JOB), encoding="utf-8")
+    except Exception:  # noqa: BLE001 - the outcome is still in memory
+        logger.debug("overlay last run not saved", exc_info=True)
+
+
+def last_run() -> dict | None:
+    """the last finished run, from disk (it outlives a restart)"""
+    try:
+        return json.loads((AssetStore.default().root / LAST_RUN_FILE).read_text(encoding="utf-8"))
+    except Exception:  # noqa: BLE001 - no run yet
+        return None
+
+
+def cancel() -> bool:
+    """ask the running job to stop after the item it's on"""
+    if not _JOB["running"]:
+        return False
+    _CANCEL.set()
+    _JOB["phase"] = "cancelling"
+    _emit_progress(force=True)
+    return True
 
 
 def reset_item_poster(db, kind, item_id, store=None) -> dict:
@@ -330,12 +459,15 @@ def reset_item_poster(db, kind, item_id, store=None) -> dict:
     return {"ok": bool(clean), "pushed": pushed}
 
 
-def start(db, scopes, *, force=False, remove=False, reset=False) -> bool:
+def start(db, scopes, *, force=False, remove=False, reset=False, items=None) -> bool:
+    """start a run in the background. ``items`` [(kind, item_id)] applies
+    just those, freshly (a retry of failed items, #2718)"""
     with _lock:
         if _JOB["running"]:
             return False
         _reset("reset" if reset else ("remove" if remove else "apply"))
-    threading.Thread(target=_run, args=(db, scopes, force, remove, reset), daemon=True).start()
+    only = {(str(k), int(i)) for k, i in items} if items else None
+    threading.Thread(target=_run, args=(db, scopes, force or bool(only), remove, reset, only), daemon=True).start()
     return True
 
 
@@ -350,33 +482,45 @@ def apply_scopes_sync(db, scopes, *, force=False, on_progress=None) -> dict:
             return {"ok": False, "error": "an overlay run is already in progress"}
         _reset("apply")
     try:
-        svc = OverlayApplyService(db)
-        jobs = svc.build_jobs(scopes, force=force)   # build_jobs already drops disabled/unassigned scopes
-        _JOB.update(total=len(jobs), phase="running")
-
-        def _prog(p):
-            _JOB.update(p)
-            _emit_progress()
-            if on_progress:
-                on_progress(p)
-
-        res = run_apply(svc.applier(), jobs, on_progress=_prog)
-        restores = svc.build_restore_jobs(scopes)
-        if restores:
-            _JOB["total"] = len(jobs) + len(restores)
-            res["restored"] = _apply_restores(db, svc, restores, offset=len(jobs))
-        _JOB["phase"] = "done"
-        return {"ok": True, **res}
+        with poster_refresh_batch():
+            return _apply_sync(db, scopes, force, on_progress)
     except Exception as e:
         logger.exception("overlay apply (sync) failed")
         _JOB.update(phase="error", error=str(e))
         return {"ok": False, "error": str(e)}
     finally:
-        _JOB["running"] = False
+        _finish()
         _emit_progress(force=True)
 
 
-def _run(db, scopes, force, remove, reset=False):
+def _apply_sync(db, scopes, force, on_progress):
+    svc = OverlayApplyService(db)
+    jobs = svc.build_jobs(scopes, force=force)   # build_jobs already drops disabled/unassigned scopes
+    _JOB.update(total=len(jobs), phase="running")
+
+    def _prog(p):
+        _take_progress(p)
+        _emit_progress()
+        if on_progress:
+            on_progress({k: v for k, v in p.items() if k != "failure"})
+
+    res = run_apply(svc.applier(), jobs, on_progress=_prog, should_stop=_CANCEL.is_set)
+    if res.get("cancelled"):
+        return {"ok": True, **res}
+    restores = svc.build_restore_jobs(scopes)
+    if restores:
+        _JOB["total"] = len(jobs) + len(restores)
+        res["restored"] = _apply_restores(db, svc, restores, offset=len(jobs))
+    _JOB["phase"] = "done"
+    return {"ok": True, **res}
+
+
+def _run(db, scopes, force, remove, reset=False, only=None):
+    with poster_refresh_batch():
+        _run_batched(db, scopes, force, remove, reset, only)
+
+
+def _run_batched(db, scopes, force, remove, reset=False, only=None):
     try:
         svc = OverlayApplyService(db)
         if reset:
@@ -384,11 +528,16 @@ def _run(db, scopes, force, remove, reset=False):
             _JOB.update(total=len(items), phase="running")
             applied = failed = 0
             for idx, (scope, it) in enumerate(items):
+                if _CANCEL.is_set():
+                    break
+                reason = "no clean poster to restore"
                 try:
                     ok = reset_item_poster(db, scope, it["id"], svc.store).get("ok")
-                except Exception:
+                except Exception as e:
                     logger.exception("overlay reset failed for %s %s", scope, it.get("id"))
-                    ok = False
+                    ok, reason = False, str(e)
+                if not ok:
+                    _note_failure({"kind": scope, "item_id": it["id"], "title": it.get("title"), "reason": reason})
                 applied += 1 if ok else 0
                 failed += 0 if ok else 1
                 _JOB.update(done=idx + 1, applied=applied, failed=failed, title=it.get("title"))
@@ -396,15 +545,21 @@ def _run(db, scopes, force, remove, reset=False):
             _JOB["phase"] = "done"
             return
         jobs = svc.build_remove_jobs(scopes) if remove else svc.build_jobs(scopes, force=force)
-        restores = [] if remove else svc.build_restore_jobs(scopes)
+        if only is not None:
+            jobs = [j for j in jobs if (str(j.get("kind")), int(j.get("item_id") or 0)) in only]
+        restores = [] if (remove or only is not None) else svc.build_restore_jobs(scopes)
         _JOB.update(total=len(jobs) + len(restores), phase="running")
 
         def _prog(p):
-            _JOB.update(p)
+            _take_progress(p)
             _emit_progress()
 
-        run_apply(svc.applier(), jobs, on_progress=_prog, remove=remove)
+        res = run_apply(svc.applier(), jobs, on_progress=_prog, remove=remove, should_stop=_CANCEL.is_set)
+        if res.get("cancelled"):
+            return
         _apply_restores(db, svc, restores, offset=len(jobs))
+        if _CANCEL.is_set():
+            return
         _JOB["phase"] = "done"
         try:      # 'Overlays Applied' automation trigger
             from core.video.download_events import publish
@@ -416,7 +571,7 @@ def _run(db, scopes, force, remove, reset=False):
         logger.exception("overlay apply run failed")
         _JOB.update(phase="error", error=str(e))
     finally:
-        _JOB["running"] = False
+        _finish()
         _emit_progress(force=True)
 
 
@@ -425,11 +580,16 @@ def _apply_restores(db, svc, restores, offset=0) -> int:
     running job's progress; failures never abort the run."""
     restored = 0
     for i, j in enumerate(restores or []):
+        if _CANCEL.is_set():
+            break
+        reason = "no clean poster to restore"
         try:
             ok = reset_item_poster(db, j["kind"], j["item_id"], svc.store).get("ok")
-        except Exception:   # noqa: BLE001
+        except Exception as e:   # noqa: BLE001
             logger.exception("overlay restore failed for %s %s", j.get("kind"), j.get("item_id"))
-            ok = False
+            ok, reason = False, str(e)
+        if not ok:
+            _note_failure({"kind": j["kind"], "item_id": j["item_id"], "title": j.get("title"), "reason": reason})
         restored += 1 if ok else 0
         _JOB.update(done=offset + i + 1,
                     applied=_JOB.get("applied", 0) + (1 if ok else 0),
@@ -439,4 +599,11 @@ def _apply_restores(db, svc, restores, offset=0) -> int:
 
 
 def status() -> dict:
-    return dict(_JOB)
+    """the running job, or the last one: in memory, else from disk"""
+    out = dict(_JOB)
+    out["failures"] = list(_JOB.get("failures") or [])
+    if not out["running"] and out["phase"] == "idle":
+        last = last_run()
+        if last:
+            out = {**last, "running": False, "from_last_run": True}
+    return out

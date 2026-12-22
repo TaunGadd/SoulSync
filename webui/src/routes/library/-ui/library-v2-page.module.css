@@ -358,6 +358,11 @@
   color: var(--accent-ink);
 }
 
+/* #2551: kept, you have it. on, but quieter than a song still wanted */
+.monitorKept {
+  color: var(--fg-a50);
+}
+
 .monitorOn svg:not([data-list-icon]) {
   fill: currentColor;
   stroke: none;
@@ -2510,6 +2515,55 @@ button.statusWarn:disabled {
   margin-bottom: 8px;
 }
 
+/* #2751: why the song needs a hand (a failed or quarantined download's
+   error), above the results wherever the search was opened from. */
+.searchNote {
+  margin-bottom: 10px;
+  padding: 10px 12px;
+  border: 1px solid rgba(var(--warning-rgb), 0.28);
+  border-radius: var(--radius-md);
+  background: rgba(var(--warning-rgb), 0.08);
+  color: var(--fg-a70);
+  font-size: 12.5px;
+  line-height: 1.45;
+}
+
+/* the song's title/artist retyped, or a link pasted in their place */
+.searchEdit {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 10px;
+  flex-wrap: wrap;
+}
+
+/* the exact track a pasted link names (#932) */
+.linkedBadge {
+  display: inline-block;
+  margin-bottom: 3px;
+  padding: 1px 6px;
+  border-radius: var(--radius-xs);
+  background: rgba(var(--accent-rgb), 0.16);
+  color: var(--accent-ink);
+  font-size: 10px;
+  font-weight: 700;
+}
+
+/* a Soulseek peer's name opens a message to them (chat.js) */
+.peerLink {
+  padding: 0;
+  border: 0;
+  background: none;
+  font-family: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.peerLink:hover {
+  color: var(--text-1);
+  text-decoration: underline;
+}
+
 .resultsWrap {
   flex: 1;
   overflow: auto;
@@ -3994,7 +4048,7 @@ button.statusWarn:disabled {
   border: none;
   cursor: pointer;
   color: inherit;
-  font: inherit;
+  font-family: inherit;
   text-align: left;
 }
 
@@ -4048,7 +4102,7 @@ button.statusWarn:disabled {
   border: none;
   padding: 0;
   color: inherit;
-  font: inherit;
+  font-family: inherit;
   font-weight: 600;
   cursor: pointer;
 }
@@ -7474,7 +7528,7 @@ textarea.searchInput {
 .detailView .trackTableWrap th button,
 .detailView .trackTableWrap th .sortableHeader {
   color: inherit;
-  font: inherit;
+  font-family: inherit;
   letter-spacing: inherit;
   text-transform: inherit;
 }
@@ -8353,7 +8407,7 @@ textarea.searchInput {
   padding: 4px 10px;
   background: transparent;
   color: var(--fg-a50);
-  font: inherit;
+  font-family: inherit;
   font-size: 11.5px;
   font-weight: 600;
   cursor: pointer;
@@ -9128,4 +9182,39 @@ textarea.searchInput {
   .page :global(.library-artist-card:focus-within > .card-badge-container) {
     opacity: 1;
   }
+}
+
+.fileTagChipInline {
+  margin-left: 6px;
+}
+
+.fileTagLockBtn {
+  margin-left: 6px;
+  padding: 1px 6px;
+  font-size: 0.75em;
+}
+
+.overrideWriteOptions {
+  grid-column: 1 / -1;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--line-a10);
+  background: var(--elev-a03, rgba(255, 255, 255, 0.03));
+  font-size: 12.5px;
+}
+
+.overrideWriteCheck {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+}
+
+.overrideWriteHint {
+  margin: 0;
+  font-size: 11.5px;
+  color: var(--fg-a60, rgba(255, 255, 255, 0.6));
 }

@@ -39,6 +39,19 @@ def test_smart_tells_a_separator_from_a_time():
     assert org.replace_colons("Title:", "smart").strip() == "Title -"
 
 
+def test_delete_removes_the_colons_itself():
+    # music's sanitizer turns a colon left behind into '_', so delete can't
+    # leave it for the path sanitizer to drop
+    assert org.replace_colons("Live: 12:30", "delete") == "Live 1230"
+    assert org.replace_colons("Live: 12:30") == "Live 1230"
+
+
+def test_music_and_video_share_one_implementation():
+    from core.text import colons
+    assert org.replace_colons is colons.replace_colons
+    assert org.COLON_MODES is colons.COLON_MODES
+
+
 def test_movies_and_episode_titles_follow_it_too():
     movie = {"title": "Star Wars: Episode IV", "year": 1977, "quality": "Bluray-1080p",
              "resolution": "1080p", "source": "bluray"}
@@ -67,3 +80,10 @@ def test_the_settings_select_offers_every_mode_and_saves_it():
     js = (tabs / "video-organization.ts").read_text(encoding="utf-8")
     assert "colon_replacement: s('colon_replacement') || 'delete'" in js
     assert "colon_replacement: text(o.colon_replacement, 'delete')" in js
+
+
+def test_music_smart_keeps_a_final_colon_as_a_bare_dash():
+    from core.text.colons import lidarr_smart_colons
+    assert lidarr_smart_colons("Title:") == "Title-"
+    assert lidarr_smart_colons("Live at 12:30: The Show") == "Live at 12-30 - The Show"
+    assert org.replace_colons("Title:", "smart") != lidarr_smart_colons("Title:")

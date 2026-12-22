@@ -1,15 +1,107 @@
 # SoulSync WebUI Dockerfile
 # Multi-architecture support for AMD64 and ARM64
 
-FROM --platform=$BUILDPLATFORM node:24-slim AS webui-builder
+# webui's packages alone, so the Soul City bake below takes its node_modules
+# from right after npm ci, not after the build (a webui change doesn't wait on
+# or rebuild the bake)
+FROM --platform=$BUILDPLATFORM node:24-slim AS webui-deps
 
 WORKDIR /app/webui
 
 COPY webui/package.json webui/package-lock.json ./
 RUN npm ci
 
+FROM webui-deps AS webui-builder
+
 COPY webui/ ./
 RUN npm run build
+
+# Stage 1a: Soul City's pack for the TV apps (core/screensaver/roku_pack.py,
+# docs/screensaver-rendering.md "The TV apps' pack"). The bake draws the web's
+# own renderer in a headless browser, so it runs in the Playwright image CI
+# uses (its browsers match webui's @playwright/test), on the build platform
+# only: the pack is the same for every arch. Only the pack's inputs are copied,
+# so the layer cache keeps the pack until the city itself changes. Built in,
+# Docker users never download it.
+FROM --platform=$BUILDPLATFORM mcr.microsoft.com/playwright:v1.59.1-jammy AS roku-city-bake
+WORKDIR /src
+COPY --from=webui-deps /app/webui/node_modules webui/node_modules
+COPY webui/src/routes/player/-ui/screensaver/ webui/src/routes/player/-ui/screensaver/
+COPY webui/static/screensaver/ webui/static/screensaver/
+COPY scripts/screensaver_pack/ scripts/screensaver_pack/
+RUN node scripts/screensaver_pack/bake_world.mjs /src /bake
+
+FROM --platform=$BUILDPLATFORM python:3.11-slim AS roku-city-pack
+RUN pip install --no-cache-dir Pillow==12.2.0 numpy==2.2.6
+WORKDIR /src
+COPY core/screensaver/roku_pack.py core/screensaver/roku_pack.py
+COPY webui/src/routes/player/-ui/screensaver/ webui/src/routes/player/-ui/screensaver/
+COPY webui/static/screensaver/ webui/static/screensaver/
+COPY scripts/screensaver_pack/ scripts/screensaver_pack/
+COPY --from=roku-city-bake /bake /bake
+RUN python scripts/screensaver_pack/pack.py /src /bake /pack
+
+# Stage 1b: Native Emulator Host Sidecar (soulsync-emu-host — docs/design-games.md §6)
+# Runs in parallel with webui-builder and Python builder; builds pinned libdatachannel
+# + soulsync-emu-host (dlopen libretro + FFmpeg H.264/Opus/AAC + LL-HLS fMP4 + WebRTC).
+# Zero emulator cores, ROMs, or BIOS files are ever bundled or linked here.
+FROM python:3.11-slim AS emu-host-builder
+
+ENV DEBIAN_FRONTEND=noninteractive
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    ca-certificates \
+    cmake \
+    g++ \
+    gcc \
+    libavcodec-dev \
+    libavformat-dev \
+    libavutil-dev \
+    libvulkan-dev \
+    libegl-dev \
+    libgl-dev \
+    libnice-dev \
+    libopus-dev \
+    libplog-dev \
+    libsrtp2-dev \
+    libssl-dev \
+    libswresample-dev \
+    libswscale-dev \
+    libusrsctp-dev \
+    make \
+    nlohmann-json3-dev \
+    pkg-config \
+    && rm -rf /var/lib/apt/lists/*
+
+ARG LIBDATACHANNEL_VERSION=0.22.6
+ARG LIBDATACHANNEL_SHA256=cfadd3155cea2546a0c4d3760cf1fec1753dc28f3b8ce703b05f33d5f129b1c5
+RUN set -eu; cd /tmp; \
+    python -c "import sys, urllib.request; urllib.request.urlretrieve(sys.argv[1], 'ldc.tgz')" \
+        "https://github.com/paullouisageneau/libdatachannel/archive/refs/tags/v${LIBDATACHANNEL_VERSION}.tar.gz"; \
+    echo "${LIBDATACHANNEL_SHA256}  ldc.tgz" | sha256sum -c -; \
+    tar xzf ldc.tgz; \
+    cmake -S "libdatachannel-${LIBDATACHANNEL_VERSION}" -B ldc-build \
+        -DCMAKE_BUILD_TYPE=Release \
+        -DCMAKE_INSTALL_PREFIX=/usr/local \
+        -DUSE_NICE=1 \
+        -DUSE_SYSTEM_SRTP=1 \
+        -DUSE_SYSTEM_USRSCTP=1 \
+        -DUSE_SYSTEM_JSON=1 \
+        -DUSE_SYSTEM_PLOG=1 \
+        -DNO_WEBSOCKET=1 \
+        -DNO_EXAMPLES=1 \
+        -DNO_TESTS=1; \
+    cmake --build ldc-build -j"$(nproc)"; \
+    cmake --install ldc-build; \
+    ldconfig; \
+    rm -rf /tmp/ldc* /tmp/libdatachannel*
+
+WORKDIR /src/emu_host
+COPY services/emu_host/ ./
+RUN make info && make -j"$(nproc)" soulsync-emu-host && \
+    mkdir -p /opt/emu_host/bin /opt/emu_host/lib && \
+    cp soulsync-emu-host /opt/emu_host/bin/soulsync-emu-host && \
+    cp -P /usr/local/lib/libdatachannel.so* /opt/emu_host/lib/
 
 # Stage 1: Builder — install Python dependencies with compilation tools
 FROM python:3.11-slim AS builder
@@ -20,6 +112,38 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     libffi-dev \
     libssl-dev \
     && rm -rf /var/lib/apt/lists/*
+
+# SQLite with the WAL-reset corruption fix (#2584). Debian trixie's 3.46.1 doesn't
+# have it (fixed upstream in 3.51.3, sqlite.org/wal.html#walresetbug), and
+# soulsync writes from many threads in WAL mode with a checkpoint worker, the
+# case it hits. built with Debian's compile options so nothing else changes;
+# the runtime stage puts it in front of Debian's copy. the sha256 is of the
+# tarball whose sqlite3.c matches the SHA3-256 sqlite.org lists for 3.54.1
+# the sqlite3 tool is built from the same source: the database repair (.recover)
+# runs it, and Debian's refuses to start against a newer library
+ARG SQLITE_YEAR=2026
+ARG SQLITE_VERSION=3540100
+ARG SQLITE_SHA256=926ef8d3eab93fbf6e06011901273eec076b25594a4e1cdadd50c987f4f6d64e
+RUN set -e; cd /tmp; \
+    python -c "import sys, urllib.request; urllib.request.urlretrieve(sys.argv[1], 'sqlite.tgz')" \
+        "https://www.sqlite.org/${SQLITE_YEAR}/sqlite-autoconf-${SQLITE_VERSION}.tar.gz"; \
+    echo "${SQLITE_SHA256}  sqlite.tgz" | sha256sum -c -; \
+    tar xzf sqlite.tgz; cd sqlite-autoconf-${SQLITE_VERSION}; \
+    OPTS="-DSQLITE_THREADSAFE=1 -DSQLITE_USE_URI=1 -DSQLITE_SECURE_DELETE -DHAVE_ISNAN \
+        -DSQLITE_ALLOW_ROWID_IN_VIEW -DSQLITE_ENABLE_DBPAGE_VTAB -DSQLITE_ENABLE_LOAD_EXTENSION \
+        -DSQLITE_ENABLE_COLUMN_METADATA -DSQLITE_ENABLE_DBSTAT_VTAB \
+        -DSQLITE_ENABLE_FTS3 -DSQLITE_ENABLE_FTS3_PARENTHESIS -DSQLITE_ENABLE_FTS3_TOKENIZER \
+        -DSQLITE_ENABLE_FTS4 -DSQLITE_ENABLE_FTS5 -DSQLITE_ENABLE_MATH_FUNCTIONS \
+        -DSQLITE_ENABLE_PREUPDATE_HOOK -DSQLITE_ENABLE_RTREE -DSQLITE_ENABLE_SESSION \
+        -DSQLITE_ENABLE_STMTVTAB -DSQLITE_ENABLE_UNLOCK_NOTIFY -DSQLITE_ENABLE_UPDATE_DELETE_LIMIT \
+        -DSQLITE_LIKE_DOESNT_MATCH_BLOBS -DSQLITE_SOUNDEX -DSQLITE_DIRECT_OVERFLOW_READ \
+        -DSQLITE_DEFAULT_RECURSIVE_TRIGGERS=1 -DSQLITE_MAX_SCHEMA_RETRY=25 \
+        -DSQLITE_MAX_VARIABLE_NUMBER=250000 -DSQLITE_MAX_DEFAULT_PAGE_SIZE=32768"; \
+    mkdir -p /opt/sqlite/lib /opt/sqlite/bin; \
+    gcc -O2 -fPIC -shared $OPTS sqlite3.c -o /opt/sqlite/lib/libsqlite3.so.0 \
+        -Wl,-soname,libsqlite3.so.0 -lpthread -ldl -lm; \
+    gcc -O2 $OPTS shell.c sqlite3.c -o /opt/sqlite/bin/sqlite3 -lpthread -ldl -lm; \
+    cd /tmp; rm -rf /tmp/sqlite*
 
 # Create virtualenv and install dependencies
 RUN python -m venv /opt/venv
@@ -60,6 +184,12 @@ FROM python:3.11-slim
 # pitch/tempo falls back to librosa, which smears drum hits.
 # libarchive-tools: bsdtar, for the RAR/7z subtitle archives subsource still
 # serves (zip is read in python; without bsdtar a RAR is just a miss).
+# libnice10 / libsrtp2-1 / libusrsctp2: runtime libs for soulsync-emu-host WebRTC.
+# libegl1 / libgl1 / libegl-mesa0 / libgl1-mesa-dri: the game host's 3D (N64,
+# PS2, Dreamcast, GameCube, PSP, upscaled PS1) through EGL. an NVIDIA card
+# brings its own driver through the nvidia runtime; Intel and AMD use mesa's
+# over /dev/dri. without a GPU the host says 3D isn't available here.
+# mame-tools: chdman, used by Games Tools for lossless disc -> CHD conversion.
 RUN apt-get update && apt-get install -y --no-install-recommends \
     curl \
     gosu \
@@ -67,8 +197,17 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     flac \
     libarchive-tools \
     libchromaprint-tools \
+    libvulkan1 \
+    mesa-vulkan-drivers \
+    libegl1 \
+    libegl-mesa0 \
+    libgl1 \
+    libgl1-mesa-dri \
+    libnice10 \
+    libsrtp2-1 \
+    libusrsctp2 \
+    mame-tools \
     rubberband-cli \
-    sqlite3 \
     unzip \
     && rm -rf /var/lib/apt/lists/*
 
@@ -109,6 +248,22 @@ RUN set -e; \
 RUN curl -fsSL https://deno.land/install.sh | DENO_INSTALL=/usr/local sh && \
     deno --version
 
+# the fixed SQLite (#2584), ahead of Debian's: python's sqlite3 and the sqlite3
+# tool both load it. the build stops here if python doesn't get it
+COPY --from=builder /opt/sqlite/lib/libsqlite3.so.0 /usr/local/lib/libsqlite3.so.0
+COPY --from=builder /opt/sqlite/bin/sqlite3 /usr/local/bin/sqlite3
+# Native server-hosted Games emulator sidecar + libdatachannel runtime library
+COPY --from=emu-host-builder /opt/emu_host/lib/libdatachannel.so* /usr/local/lib/
+COPY --from=emu-host-builder /opt/emu_host/bin/soulsync-emu-host /usr/local/bin/soulsync-emu-host
+# /usr/local/lib first on every platform: debian reads /etc/ld.so.conf.d in
+# name order, and on arm64 aarch64-linux-gnu.conf sorts before libc.conf (which
+# lists /usr/local/lib), so its own 3.46.1 won there (dev nightly, dec 11)
+RUN echo /usr/local/lib > /etc/ld.so.conf.d/00-soulsync-sqlite.conf && ldconfig && python -c "import sqlite3; v = tuple(map(int, sqlite3.sqlite_version.split('.'))); \
+print('sqlite', sqlite3.sqlite_version); assert v >= (3, 51, 3), 'sqlite without the WAL-reset fix'" && \
+    sqlite3 :memory: "select 'sqlite3 tool ' || sqlite_version()" && \
+    ! ldd /usr/local/bin/soulsync-emu-host | grep -q "not found" && \
+    echo '{"cmd":"stats"}' | /usr/local/bin/soulsync-emu-host | grep -q '"webrtc_available":true'
+
 # Copy pre-built virtualenv from builder
 COPY --from=builder /opt/venv /opt/venv
 ENV VIRTUAL_ENV=/opt/venv
@@ -138,6 +293,7 @@ ENV SOULSYNC_COMMIT_SHA=${COMMIT_SHA}
 # 2026-05-08 — see the .dockerignore comment for the same incident.
 COPY --chown=soulsync:soulsync . .
 COPY --chown=soulsync:soulsync --from=webui-builder /app/webui/static/dist /app/webui/static/dist
+COPY --chown=soulsync:soulsync --from=roku-city-pack /pack /app/webui/static/screensaver/roku
 
 # .br and .gz copies of every web UI text file (js, css, svg, json...), at max
 # compression: the server sends them to browsers that take them, so the first
@@ -169,8 +325,8 @@ RUN python core/webui/precompress.py /app/webui/static
 # NOTE: /app/podcasts, /app/audiobooks and /app/Playlists are the default
 # podcast, audiobook and playlist folders. not pre-baked, the first podcast
 # download or playlist folder failed with permission denied (#2111).
-RUN mkdir -p /app/config /app/data /app/logs /app/downloads /app/Transfer /app/Staging /app/Stream /app/storage /app/MusicVideos /app/scripts /app/podcasts /app/audiobooks /app/Playlists && \
-    chown soulsync:soulsync /app/config /app/data /app/logs /app/downloads /app/Transfer /app/Staging /app/Stream /app/storage /app/MusicVideos /app/scripts /app/podcasts /app/audiobooks /app/Playlists
+RUN mkdir -p /app/config /app/data /app/logs /app/downloads /app/Transfer /app/Staging /app/Stream /app/storage /app/MusicVideos /app/scripts /app/podcasts /app/audiobooks /app/Playlists /app/games && \
+    chown soulsync:soulsync /app/config /app/data /app/logs /app/downloads /app/Transfer /app/Staging /app/Stream /app/storage /app/MusicVideos /app/scripts /app/podcasts /app/audiobooks /app/Playlists /app/games
 
 # Create defaults directory and copy template files
 # These will be used by entrypoint.sh to initialize empty volumes
@@ -221,6 +377,9 @@ ENV VIDEO_DATABASE_PATH=/app/data/video_library.db
 ENV AUDIOBOOK_DATABASE_PATH=/app/data/audiobooks.db
 # And the player's own db (watch progress, favorite channels, home layouts).
 ENV PLAYER_DATABASE_PATH=/app/data/player.db
+# And games (the catalog, wishlist, downloads, sessions). Without it the games
+# db fell back to /app/database inside the image and failed to open (#2708).
+ENV GAMES_DATABASE_PATH=/app/data/games_library.db
 ENV PUID=1000
 ENV PGID=1000
 ENV UMASK=022

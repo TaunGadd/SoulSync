@@ -37,7 +37,19 @@ import { BulkBar } from './manager-bulk';
 import { HistoryDialog, UndoStrip, ViewsMenu } from './manager-extras';
 import { ActiveFilters, FilterPanel } from './manager-filters';
 import { ChannelsGrid, LegacyPosters } from './manager-legacy';
-import { FilesTable, PosterGrid, TitleTable, type ColumnId, defaultColumns } from './manager-views';
+import { ScanDialog } from './manager-scan';
+import {
+  FilesTable,
+  PosterBadgeMenu,
+  PosterGrid,
+  TitleTable,
+  type ColumnId,
+  type PosterBadge,
+  defaultColumns,
+  rememberPosterBadge,
+  rememberedPosterBadge,
+} from './manager-views';
+import { SortMenu, defaultDir, rememberSort, rememberedSort, sortOptions } from './sort-menu';
 import { TitleSheet } from './title-sheet';
 import { EMPTY_FILTERS } from './types';
 import s from './video-manager.module.css';
@@ -116,7 +128,13 @@ export function ManagerPage() {
     remembered<ViewMode>('vmgr:view', 'posters'),
   );
   const [filters, setFilters] = useState<Filters>(EMPTY_FILTERS);
-  const [sort, setSort] = useState<Sort>(DEFAULT_SORT.posters);
+  // #2469: the order each side and view was last sorted in
+  const [sort, setSort] = useState<Sort>(() =>
+    rememberedSort(
+      remembered<Tab>('vmgr:tab', 'movies') === 'shows' ? 'shows' : 'movies',
+      remembered<ViewMode>('vmgr:view', 'posters'),
+    ),
+  );
   const [page, setPage] = useState(1);
   const [facets, setFacets] = useState<Facets | null>(null);
   const [titles, setTitles] = useState<TitleRow[]>([]);
@@ -144,9 +162,17 @@ export function ManagerPage() {
   const [reloadKey, setReloadKey] = useState(0);
   /** the last run that moved files, offered back as Undo */
   const [undoable, setUndoable] = useState<Undoable | null>(null);
+  const [scanAsk, setScanAsk] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [posterSize, setPosterSize] = useCardSize('vmgr:posterSize', POSTER_SIZES);
+  const [posterBadge, setPosterBadge] = useState<PosterBadge>(rememberedPosterBadge);
+  const pickPosterBadge = (next: PosterBadge) => {
+    setPosterBadge(next);
+    rememberPosterBadge(next);
+  };
   const side: Side = tab === 'shows' ? 'shows' : 'movies';
+  const libraryName =
+    facets?.libraries.find((l) => String(l.id) === filters.video_library)?.name ?? '';
   const requestRef = useRef(0);
 
   /** nothing from the list being left stays on screen while the next one
@@ -162,7 +188,7 @@ export function ManagerPage() {
     if (next === view) return;
     setViewState(next);
     remember('vmgr:view', next);
-    setSort(DEFAULT_SORT[next]);
+    setSort(rememberedSort(side, next));
     setPage(1);
     setSelected(new Set());
     clearRows();
@@ -174,8 +200,28 @@ export function ManagerPage() {
     setFilters(EMPTY_FILTERS);
     setPage(1);
     setSelected(new Set());
-    setSort(DEFAULT_SORT[view]);
+    setSort(rememberedSort(next === 'shows' ? 'shows' : 'movies', view));
     setFacets(null);
+    clearRows();
+  };
+  // #2655: each library is a view of its own. switching saves where this
+  // one was (filters, sort, layout) and opens the other as it was left
+  const libKey = (lib: string) => `vmgr:lib:${side}:${lib || 'all'}`;
+  const changeLibrary = (lib: string) => {
+    if (lib === filters.video_library) return;
+    remember(libKey(filters.video_library), { filters, sort, view });
+    const saved = remembered<{ filters?: Filters; sort?: Sort; view?: ViewMode } | null>(
+      libKey(lib),
+      null,
+    );
+    setFilters({ ...EMPTY_FILTERS, ...(saved?.filters ?? {}), video_library: lib });
+    if (saved?.sort) setSort(saved.sort);
+    if (saved?.view && saved.view !== view) {
+      setViewState(saved.view);
+      remember('vmgr:view', saved.view);
+    }
+    setPage(1);
+    setSelected(new Set());
     clearRows();
   };
   const changeFilters = useCallback((next: Filters) => {
@@ -309,19 +355,18 @@ export function ManagerPage() {
       needs: has ? filters.needs.filter((n) => n !== need) : [...filters.needs, need],
     });
   };
+  /** a column head: the same column flips, a new one opens its own way */
   const changeSort = (by: string) => {
-    setSort((prev) =>
-      prev.by === by
-        ? { by, dir: prev.dir === 'asc' ? 'desc' : 'asc' }
-        : {
-            by,
-            // Shelf Life opens lowest first: the titles worth a look
-            dir:
-              by === 'title' || by === 'path' || by === 'codec' || by === 'shelf_life'
-                ? 'asc'
-                : 'desc',
-          },
+    pickSort(
+      sort.by === by
+        ? { by, dir: sort.dir === 'asc' ? 'desc' : 'asc' }
+        : // Shelf Life opens lowest first: the titles worth a look
+          { by, dir: defaultDir(by) },
     );
+  };
+  const pickSort = (next: Sort) => {
+    setSort(next);
+    rememberSort(side, view, next);
     setPage(1);
   };
   const changeColumns = (next: ColumnId[]) => {
@@ -439,12 +484,8 @@ export function ManagerPage() {
               type="button"
               className="pgf-btn"
               disabled={scan.running}
-              title="Read the media server again"
-              onClick={() =>
-                document.dispatchEvent(
-                  new CustomEvent('soulsync:video-scan-start', { detail: { mode: 'full' } }),
-                )
-              }
+              title="Read the media server again: every library or one"
+              onClick={() => setScanAsk(true)}
             >
               <svg
                 viewBox="0 0 24 24"
@@ -465,6 +506,14 @@ export function ManagerPage() {
         }
       />
 
+      {scanAsk ? (
+        <ScanDialog
+          kind={side === 'shows' ? 'show' : 'movie'}
+          prefer={libraryName || undefined}
+          onClose={() => setScanAsk(false)}
+        />
+      ) : null}
+
       <PageBar
         end={
           tab === 'channels' ? null : (
@@ -475,6 +524,16 @@ export function ManagerPage() {
                   size={posterSize}
                   range={POSTER_SIZES}
                   onChange={setPosterSize}
+                />
+              )}
+              {view !== 'posters' ? null : (
+                <PosterBadgeMenu value={posterBadge} onChange={pickPosterBadge} />
+              )}
+              {restricted ? null : (
+                <SortMenu
+                  options={sortOptions(side, view, shelfThreshold != null)}
+                  value={sort}
+                  onChange={pickSort}
                 />
               )}
               {restricted ? null : <ViewSwitch value={view} onChange={setView} />}
@@ -498,6 +557,30 @@ export function ManagerPage() {
           ]}
         />
       </PageBar>
+
+      {tab !== 'channels' && !restricted && (facets?.libraries.length ?? 0) > 1 ? (
+        <div className={s.libraryRow}>
+          <PagePills<string>
+            ariaLabel="Which library"
+            value={filters.video_library}
+            onChange={changeLibrary}
+            pills={[
+              { id: '', label: side === 'shows' ? 'All shows' : 'All movies' },
+              ...(facets?.libraries ?? []).map((l) => ({
+                id: String(l.id),
+                label: l.name,
+                count: l.count ?? null,
+              })),
+            ]}
+          />
+          {libraryName && !loading ? (
+            <span className={s.libraryFacts}>
+              {libraryName}: {plural(totals.count, noun(side, 1), noun(side, 2))}
+              {totals.size ? ` · ${formatSize(totals.size)}` : ''}
+            </span>
+          ) : null}
+        </div>
+      ) : null}
 
       {tab === 'channels' ? (
         <ChannelsGrid />
@@ -631,6 +714,7 @@ export function ManagerPage() {
               onToggle={toggle}
               onEdit={(row) => setEditing({ kind: row.kind, id: row.id })}
               shelfThreshold={shelfThreshold}
+              badge={posterBadge}
             />
           ) : null}
           {!error && view === 'table' ? (
@@ -693,6 +777,8 @@ export function ManagerPage() {
               view={view}
               ids={[...selected]}
               facets={facets}
+              videoLibrary={filters.video_library}
+              libraryName={libraryName}
               onClear={() => setSelected(new Set())}
               onDone={(done) => {
                 setSelected(new Set());

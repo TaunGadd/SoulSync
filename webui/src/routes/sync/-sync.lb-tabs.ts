@@ -176,6 +176,8 @@ interface SsdKind {
   description?: string;
   variants?: (string | number)[];
   variant_labels?: Record<string, string>;
+  /** the group heading, when the name template can't give one (#2566) */
+  family?: string | null;
 }
 
 /** How the tab orders the kinds: the daily ones first, the big variant families last. */
@@ -194,6 +196,8 @@ export const SSD_KIND_ORDER = [
 
 /** 'Time Machine — {variant}' -> 'Time Machine'. */
 function ssdFamilyLabel(k: SsdKind): string {
+  // #2566: a kind whose name is all variant names its group itself
+  if (k.family) return k.family;
   return (
     String(k.name_template || k.kind)
       .split('{variant}')[0]
@@ -382,12 +386,17 @@ export function resolveLbMirrorTarget(
   rawTitle: string,
   creator: string | undefined,
   series?: LbSeriesMatch | null,
+  /** this card's place among cards with the very same title (1 = first, 0 =
+   *  no other). listenbrainz can give this week's and last week's
+   *  exploration one title (#2291): those can't share a rolling mirror,
+   *  so each keeps its own id and a numbered name */
+  sameTitle = 0,
 ): LbMirrorTarget {
   const title = rawTitle || 'ListenBrainz Playlist';
   let source = title.startsWith('Last.fm Radio:') ? 'lastfm' : 'listenbrainz';
   let sourcePlaylistId = playlistMbid;
-  let name = title;
-  if (series && series.matched) {
+  let name = sameTitle > 1 ? `${title} (${sameTitle})` : title;
+  if (series && series.matched && !sameTitle) {
     source = series.source || source;
     sourcePlaylistId = series.series_id || sourcePlaylistId;
     name = series.canonical_name || name;

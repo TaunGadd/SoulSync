@@ -26,6 +26,7 @@ import time
 from datetime import datetime
 
 from utils.logging_config import get_logger
+from core.video.recycle import item_in_soulsync_folder, strip_soulsync_files
 
 logger = get_logger("video_scanner")
 
@@ -124,23 +125,31 @@ class VideoLibraryScanner:
         self._run(source_factory, mode, media_type)
         return self.get_status()
 
-    def scan_library_sync(self, source_factory, media_type: str, library: str) -> dict:
-        """read ONE server library inline (core/video/library_scan.py): every
-        item upserted, enrichment kept, nothing pruned, so the rest of the
-        library is never touched. ``source_factory()`` returns a source
-        restricted to that library."""
+    def scan_library_sync(self, source_factory, media_type: str, library: str,
+                          mode: str = "read") -> dict:
+        """read ONE server library inline (core/video/library_scan.py).
+        ``source_factory()`` returns a source restricted to that library.
+
+        mode 'read' (a library just switched on): every item upserted,
+        enrichment kept, nothing pruned. 'incremental', 'full' and 'deep' are
+        the three scans run on one library by hand (#2655): the same as a
+        whole scan, kept inside that library. a deep scan only removes rows
+        whose files all sit in that library's own folders, so another
+        library's titles are never marked missing."""
         media_type = self._norm_media_type(media_type)
         if media_type == "all":
             raise ValueError("a one-library scan reads movies or shows, not both")
+        picked = mode if mode in ("incremental", "full", "deep") else None
         with self._lock:
             if self._status.get("state") == "scanning":
                 return {"state": "in_progress", "phase": "a video scan is already running"}
             self._cancel = False
-            self._status = {"state": "scanning", "phase": "starting", "mode": "full",
+            self._status = {"state": "scanning", "phase": "starting", "mode": picked or "full",
                             "media_type": media_type, "library": library,
                             "started_at": time.time(), "percent": None,
                             "movies": 0, "shows": 0, "episodes": 0}
-        self._run(source_factory, "full", media_type, one_library=True)
+        self._run(source_factory, picked or "full", media_type, one_library=True,
+                  by_hand=picked is not None)
         return self.get_status()
 
     def _finish_cancelled(self, movies, shows, episodes) -> None:
@@ -169,7 +178,7 @@ class VideoLibraryScanner:
             logger.debug("video scan: resuming enrichment workers failed", exc_info=True)
 
     def _run(self, source_factory, mode: str = "full", media_type: str = "all",
-             one_library: bool = False) -> None:
+             one_library: bool = False, by_hand: bool = False) -> None:
         # Enrichment steps aside for the scan (all modes, both entry points), and
         # the finally guarantees it resumes on success, cancel, or error.
         paused = self._pause_for_scan()
@@ -202,6 +211,16 @@ class VideoLibraryScanner:
                 return
             # one library read on its own never prunes: the others weren't read
             do_prune = (mode == "deep" or disk) and not one_library
+            # one library scanned deep by hand (#2655): its removals are fenced
+            # to that library's own folders, the way the server sees them
+            within = None
+            if one_library and by_hand and mode == "deep":
+                try:
+                    within = [str(f.get("server") or "") for f in (source.library_folders() or [])]
+                    within = [w for w in within if w.strip()]
+                except Exception:   # noqa: BLE001 - no folders known: nothing is removed
+                    within = []
+                do_prune = bool(within)
             # Movies and TV are independent libraries — scan only the requested
             # kind(s) so a TV scan never pulls in (or prunes) movies, and vice-versa.
             do_movies = media_type in ("all", "movie")
@@ -211,7 +230,9 @@ class VideoLibraryScanner:
             # `status` the airing watchlist relies on. (Only an explicit full resets.)
             # (one library added on its own keeps it too: its titles may
             # already be in the library from another one)
-            preserve = mode != "full" or one_library
+            # a library read when it is switched on keeps enrichment; a full
+            # scan of one library picked by hand is the clean reset it says
+            preserve = mode != "full" or (one_library and not by_hand)
 
             # Incremental on a near-empty library is pointless — fall back to a
             # full pass so the first scan actually populates (music does this).
@@ -239,13 +260,26 @@ class VideoLibraryScanner:
             # Totals up front so the progress bar shows a REAL percentage
             # (movies + shows are the unit; episodes ride along under each show).
             total = 0
+            # the server's own count of each library, on a read of the whole of
+            # it: what a scan has to match before it may remove a lot (#2488)
+            server_totals: dict = {}
             try:
                 c = source.counts(incremental=incremental) or {}
                 total = (int(c.get("movies", 0) or 0) if do_movies else 0) + \
                         (int(c.get("shows", 0) or 0) if do_shows else 0)
+                if not incremental and not disk:
+                    server_totals = {k: int(c[k]) for k in ("movies", "shows") if c.get(k) is not None}
             except Exception:
                 logger.debug("video scan: counts() unavailable; progress will be indeterminate")
             processed = 0
+            prune_report: dict = {}
+            failed = {"movies": 0, "shows": 0}
+
+            def trusted(kind: str, read: int) -> bool:
+                """a big removal is real when the server's own count of the
+                library matches what this scan read, and none of it failed"""
+                want = server_totals.get(kind)
+                return want is not None and failed[kind] == 0 and read >= want and not self._cancel
 
             def pct():
                 return round(processed / total * 100) if total else None
@@ -259,6 +293,7 @@ class VideoLibraryScanner:
 
             # ── Movies ── (skipped entirely on a TV-only scan)
             seen_movies: set[str] = set()
+            movie_paths: set[str] = set()
             movies = 0
             removed_m = 0
             if do_movies:
@@ -268,6 +303,17 @@ class VideoLibraryScanner:
                     if self._cancel:
                         return self._finish_cancelled(movies, 0, 0)
                     sid = str(item["server_id"])
+                    # a recycled title the media server indexed (#2526): never media
+                    if item_in_soulsync_folder(item):
+                        continue
+                    # a kept movie whose old copy also sits in the bin: only the real file
+                    item = strip_soulsync_files(item)
+                    # the same file listed again under another id (two server
+                    # libraries over one folder): one movie, one card (#2642)
+                    paths = _file_paths(item)
+                    if paths and paths <= movie_paths:
+                        continue
+                    movie_paths |= paths
                     # Known already: re-upsert it anyway (don't skip) so a metadata
                     # change on an existing movie — e.g. a Plex re-match that fixed a bad
                     # title — actually propagates. In DELTA mode the source already
@@ -275,6 +321,8 @@ class VideoLibraryScanner:
                     # the recent-window fallback (no baseline) we keep the count-based
                     # early-stop. Either way a re-upsert isn't tallied as a NEW movie.
                     if quick and sid in known_movies:
+                        # on the server: what release_held needs (an incremental never prunes)
+                        seen_movies.add(sid)
                         try:
                             self.db.upsert_movie(server, item, preserve_enrichment=preserve)
                         except Exception:
@@ -289,6 +337,7 @@ class VideoLibraryScanner:
                         self.db.upsert_movie(server, item, preserve_enrichment=preserve)
                     except Exception:
                         logger.exception("video scan: skipping movie %s", sid)
+                        failed["movies"] += 1
                         continue
                     seen_movies.add(sid)
                     movies += 1
@@ -298,6 +347,8 @@ class VideoLibraryScanner:
                 self._set(movies=movies, percent=pct())
                 # the disk walk passed every title, read or not: none of them is gone
                 seen_movies |= {str(i) for i in getattr(source, "walked", lambda _t: set())("movies")}
+                # a title a held removal waits on that the server has again stays (#2488)
+                self.db.release_held("movies", server, seen_movies)
                 # Prune ONLY on a deep scan, and only when we actually saw items —
                 # so a transient empty response can never wipe the library. The prune
                 # runs AFTER the bar fills, and a big cleanup (many orphaned rows +
@@ -305,8 +356,10 @@ class VideoLibraryScanner:
                 # "cleaning up", not a stuck 100%.
                 if do_prune and seen_movies:
                     self._set(phase="cleaning up removed movies", percent=pct())
-                removed_m = (self.db.prune_missing("movies", server, seen_movies)
-                             if do_prune and seen_movies else 0)
+                if do_prune and seen_movies:
+                    prune_report["movies"] = self.db.prune_missing_report(
+                        "movies", server, seen_movies, trusted=trusted("movies", movies), within=within)
+                    removed_m = prune_report["movies"]["removed"]
 
             # ── Shows ── (skipped entirely on a movie-only scan)
             seen_shows: set[str] = set()
@@ -320,6 +373,11 @@ class VideoLibraryScanner:
                     if self._cancel:
                         return self._finish_cancelled(movies, shows, episodes)
                     sid = str(show["server_id"])
+                    # the "Ss Recycle" show of #2526: soulsync's own bin, never a show
+                    if item_in_soulsync_folder(show):
+                        continue
+                    # episodes (or copies) that are only in the bin aren't the show's
+                    show = strip_soulsync_files(show)
                     # In DELTA mode the source only returned shows that changed since the
                     # last scan, so re-upsert every one (apply the change). Only the
                     # recent-window fallback uses the 'skip fully-present + early-stop'
@@ -331,6 +389,7 @@ class VideoLibraryScanner:
                                   for e in s.get("episodes", []) if e.get("server_id")]
                         complete = sid in known_shows and all(eid in known_eps for eid in ep_ids)
                         if complete:
+                            seen_shows.add(sid)
                             consec += 1
                             if consec >= INCREMENTAL_STOP_AFTER:
                                 break
@@ -340,6 +399,7 @@ class VideoLibraryScanner:
                         self.db.upsert_show_tree(server, show, preserve_enrichment=preserve)
                     except Exception:
                         logger.exception("video scan: skipping show %s", sid)
+                        failed["shows"] += 1
                         continue
                     seen_shows.add(sid)
                     shows += 1
@@ -347,11 +407,14 @@ class VideoLibraryScanner:
                     processed += 1
                     self._set(shows=shows, episodes=episodes, percent=pct())
                 seen_shows |= {str(i) for i in getattr(source, "walked", lambda _t: set())("shows")}
+                self.db.release_held("shows", server, seen_shows)
                 # Final prune (the one that delays "done" on a deep scan) — show it.
                 if do_prune and seen_shows:
                     self._set(phase="cleaning up removed shows", percent=100)
-                removed_s = (self.db.prune_missing("shows", server, seen_shows)
-                             if do_prune and seen_shows else 0)
+                if do_prune and seen_shows:
+                    prune_report["shows"] = self.db.prune_missing_report(
+                        "shows", server, seen_shows, trusted=trusted("shows", shows), within=within)
+                    removed_s = prune_report["shows"]["removed"]
 
             # Profiles linked to their own Plex account get their own watch state
             # (#1941): the scan above read the server account's. Same libraries,
@@ -404,9 +467,58 @@ class VideoLibraryScanner:
             except Exception:   # noqa: BLE001 - never fails the scan itself
                 logger.debug("video scan: server link pass not started", exc_info=True)
 
+            # one file, two movie cards (#2642): a server that listed it twice,
+            # or soulsync's own row the server never took over
+            if do_movies:
+                try:
+                    twins = self.db.movies_sharing_a_file(server)
+                    if twins:
+                        n = self.db.drop_title_rows("movie", twins)
+                        logger.info("video scan: forgot %d movie row(s) holding a file another row has", n)
+                except Exception:   # noqa: BLE001 - never fails the scan itself
+                    logger.debug("video scan: duplicate movie cleanup failed", exc_info=True)
+                # a copy the server still lists at a path its file moved away
+                # from (#2663): no copy at all, while the moved one is there
+                try:
+                    from core.video.stale_copies import forget_stale_movies
+                    forget_stale_movies(self.db, server)
+                except Exception:   # noqa: BLE001 - never fails the scan itself
+                    logger.debug("video scan: moved-away copy check failed", exc_info=True)
+
+            # rows a media server made out of soulsync's own folders, from
+            # before the bin was hidden: forgotten (rows only, the recycled
+            # files stay in the bin and can still be restored) (#2526)
+            try:
+                bins = self.db.titles_in_soulsync_folders()
+                for kind in ("movie", "show"):
+                    if bins.get(kind):
+                        n = self.db.drop_title_rows(kind, bins[kind])
+                        logger.info("video scan: forgot %d %s row(s) that were soulsync's own "
+                                    "recycle/staging folders", n, kind)
+                # and single copies of kept titles that point into the bin
+                files = self.db.drop_files_in_soulsync_folders()
+                if files:
+                    logger.info("video scan: forgot %d file row(s) inside soulsync's own folders", files)
+            except Exception:   # noqa: BLE001 - never fails the scan itself
+                logger.debug("video scan: bin row cleanup failed", exc_info=True)
+
+            # stream folders (#2565): matched against the library just read, so
+            # a title the scan brought in picks up its .strm or link
+            try:
+                from core.settings import config_manager
+                from core.video import stream_links
+                roots = stream_links.stream_paths(config_manager.get)
+                if roots:
+                    stream_links.scan(self.db, roots)
+            except Exception:   # noqa: BLE001 - never fails the scan itself
+                logger.debug("video scan: stream folders not read", exc_info=True)
+
+            # what reconciling found, removed and kept, and why it kept any (#2488)
             self._set(state="done", phase="complete", finished_at=time.time(),
                       movies=movies, shows=shows, episodes=episodes, percent=100,
-                      removed=removed_m + removed_s)
+                      removed=removed_m + removed_s,
+                      kept=sum(r.get("kept", 0) for r in prune_report.values()),
+                      prune=prune_report)
             logger.info("Video scan (%s) complete: %d movies, %d shows, %d episodes (%d pruned)",
                         mode, movies, shows, episodes, removed_m + removed_s)
         except Exception as e:  # noqa: BLE001 - report any failure to the UI
@@ -445,6 +557,16 @@ class VideoLibraryScanner:
 # Module-level singleton, bound to the (single) video DB.
 _scanner = None
 _scanner_lock = threading.Lock()
+
+
+def _file_paths(item: dict) -> set:
+    """the full paths of a scanned movie's files"""
+    out = set()
+    for f in (item.get("files") or ([item["file"]] if item.get("file") else [])):
+        p = (f.get("relative_path") or f.get("path")) if isinstance(f, dict) else f
+        if p:
+            out.add(str(p))
+    return out
 
 
 def _engine_pause_for_scan() -> None:

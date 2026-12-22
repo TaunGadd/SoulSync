@@ -10,6 +10,8 @@
  * standing up a modal.
  */
 
+import { showCleanProfileRefusal } from '@/features/playback/play-track';
+
 import type { SearchAlbum, SearchTrack } from './-search.types';
 
 import { lockSectionType } from '../artist-detail/-artist-detail.open-release';
@@ -313,6 +315,8 @@ export async function streamSearchTrack(track: SearchTrack): Promise<void> {
 
     if (!response.ok) {
       const failure = (await response.json().catch(() => ({}))) as { error?: string };
+      // #2752: a clean profile gets a clean clip or this, never a peer's file
+      if (showCleanProfileRefusal(failure)) return;
       throw new Error(failure.error || 'Failed to search for track');
     }
 

@@ -161,7 +161,8 @@ def release_tags(release, album_artist_names=None):
             tags[tag] = release[field].lower() if field == "status" else release[field]
     labels = release.get("label-info") or []
     for tag, values in (("LABEL", [(x.get("label") or {}).get("name") for x in labels]),
-                        ("CATALOGNUMBER", [x.get("catalog-number") for x in labels])):
+                        ("CATALOGNUMBER", [x.get("catalog-number") for x in labels]),
+                        ("MUSICBRAINZ_LABELID", [(x.get("label") or {}).get("id") for x in labels])):
         if any(values):
             tags[tag] = list(dict.fromkeys(v for v in values if v))
     media = release.get("media") or []
@@ -169,9 +170,40 @@ def release_tags(release, album_artist_names=None):
         tags["TOTALDISCS"] = str(len(media))
         if media[0].get("format"):
             tags["MEDIA"] = media[0]["format"]
+        if len(media) == 1 and (media[0].get("title") or "").strip():
+            tags["DISCSUBTITLE"] = media[0]["title"].strip()
     if (release.get("text-representation") or {}).get("script"):
         tags["SCRIPT"] = release["text-representation"]["script"]
     return tags
+
+
+def media_by_disc(release):
+    """each disc's format ("CD", '12" Vinyl') in disc order, entry i = disc i+1: "" for a
+    medium with no format, None for a skipped disc, [] with no media."""
+    media = [m for m in (release or {}).get("media") or [] if isinstance(m, dict)]
+    formats = {}
+    for index, medium in enumerate(media):
+        try:
+            disc = int(medium.get("position") or 0)
+        except (TypeError, ValueError):
+            disc = 0
+        formats.setdefault(disc if disc > 0 else index + 1, str(medium.get("format") or "").strip())
+    return [formats.get(disc) for disc in range(1, max(formats, default=0) + 1)]
+
+
+def tagged_media(path):
+    """the file's own MEDIA tag, "" when it has none or can't be read."""
+    try:
+        from mutagen import File as MutagenFile
+
+        from core.metadata import tagfields
+        from core.metadata.common import get_mutagen_symbols
+
+        audio = MutagenFile(path)
+        values = tagfields.read(audio, get_mutagen_symbols(), "media") if audio is not None else []
+        return next((str(v).strip() for v in values if str(v or "").strip()), "")
+    except Exception:  # noqa: BLE001 - an unreadable tag is no tag
+        return ""
 
 
 #: the tags that name one release (one pressing of an album), not the song:
@@ -179,9 +211,9 @@ def release_tags(release, album_artist_names=None):
 #: none. ALBUMARTISTSORT and the artist ids follow the credit, not the pressing
 RELEASE_TAGS = (
     "MUSICBRAINZ_RELEASE_ID", "MUSICBRAINZ_RELEASEGROUPID", "MUSICBRAINZ_ALBUMCOMMENT",
-    "MUSICBRAINZ_RELEASETRACKID", "RELEASETYPE", "RELEASESTATUS", "RELEASECOUNTRY",
-    "BARCODE", "CATALOGNUMBER", "LABEL", "MEDIA", "ASIN", "SCRIPT",
-    "ORIGINALDATE", "ORIGINALYEAR",
+    "MUSICBRAINZ_RELEASETRACKID", "MUSICBRAINZ_LABELID", "RELEASETYPE", "RELEASESTATUS",
+    "RELEASECOUNTRY", "BARCODE", "CATALOGNUMBER", "LABEL", "MEDIA", "ASIN", "SCRIPT",
+    "ORIGINALDATE", "ORIGINALYEAR", "ORIGINALALBUM", "DISCSUBTITLE",
 )
 
 
@@ -245,10 +277,17 @@ def _legacy_field(tag):
 def write_tag(audio, tag, value, symbols):
     """Write Picard's native frames/atoms and preserve multi-value fields."""
     from core.metadata import tagfields
+    field = tag_field(tag)
+    if field.kind == "tmcl":
+        pairs = tagfields._performer_pairs(value)
+        if not pairs:
+            return
+        _drop_legacy(audio, tag, field, symbols)
+        tagfields.write_at(audio, symbols, field, pairs)
+        return
     values = [str(v) for v in (value if isinstance(value, (list, tuple)) else [value]) if v is not None]
     if not values:
         return
-    field = tag_field(tag)
     if field.kind == "flag" and tagfields._flag_off(values[0]):
         # a flag set to false is no flag: the table's flag writer always
         # writes "on", so "False" used to tag a file as a compilation

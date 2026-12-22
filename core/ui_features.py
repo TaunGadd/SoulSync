@@ -92,12 +92,18 @@ FEATURES: List[Dict[str, Any]] = [
     {"id": "chat", "label": "Chat & Arcade",
      "desc": "Talk with other SoulSync users and play games.",
      "group": "more", "pages": ["chat", "video-chat"]},
+    {"id": "games", "label": "Games",
+     "desc": "The whole games side: retro library, wishlist, downloads and server-hosted play.",
+     "group": "more", "pages": [
+         "games-dashboard", "games-search", "games-library", "games-wishlist",
+         "games-watchlist", "games-downloads", "games-import", "games-automations",
+         "games-tools", "games-settings"]},
     {"id": "automations", "label": "Automations",
      "desc": "Build your own schedules and triggers. The built-in jobs keep running either way.",
-     "group": "advanced", "pages": ["automations", "video-automations"]},
+     "group": "advanced", "pages": ["automations", "video-automations", "games-automations"]},
     {"id": "tools", "label": "Tools",
      "desc": "Library maintenance, repair jobs, backups and database tools.",
-     "group": "advanced", "pages": ["tools", "video-tools"]},
+     "group": "advanced", "pages": ["tools", "video-tools", "games-tools"]},
 ]
 
 FEATURE_IDS = tuple(f["id"] for f in FEATURES)
@@ -172,6 +178,8 @@ def off_from_purposes(purposes: Iterable[str]) -> List[str]:
         off.append("audiobooks")
     if "video" not in picked and "youtube" not in picked:
         off.append("video")
+    if "games" not in picked:
+        off.append("games")
     if "music" not in picked:
         off.extend(["discover", "charts", "news", "playlists", "explorer",
                     "import", "stats", "music_videos", "sample_studio"])
@@ -285,7 +293,8 @@ def offered(profile: Optional[Dict[str, Any]]) -> List[str]:
             continue
         # only the pages on a side this profile has
         pages = [p for p in f["pages"]
-                 if sides == "both" or ("video" if p.startswith("video-") else "music") == sides]
+                 if p.startswith("games-") or sides == "both"
+                 or ("video" if p.startswith("video-") else "music") == sides]
         if f["pages"] and not pages:
             continue
         # no pages = lives inside music pages (music videos)
@@ -588,7 +597,12 @@ def default_payload(db) -> Dict[str, Any]:
 # says so. the video side already has its own master switch for its jobs
 # (and ships paused), so this covers the two spoken-word sides.
 
-BACKGROUND_FEATURES = ("podcasts", "audiobooks")
+# the parts whose install-wide jobs an admin can pause once every profile hid
+# them. video too (#2523): a music-only install kept scanning the jellyfin
+# video libraries, making preview thumbnails and hunting skip markers because
+# the video side inherits the music server's address
+# games too (#2783): its download monitor ran on every install
+BACKGROUND_FEATURES = ("podcasts", "audiobooks", "video", "games")
 _PAUSED_KEY = "ui_features_paused"
 
 
@@ -601,6 +615,12 @@ def feature_for_automation(auto: Optional[Dict[str, Any]]) -> Optional[str]:
         return "audiobooks"
     if "podcast" in action or "podcast" in trigger:
         return "podcasts"
+    # every video automation (scans, wishlist hunting, rss, collections,
+    # overlays, repair) is video_*
+    if action.startswith("video_") or trigger.startswith("video_"):
+        return "video"
+    if action.startswith("games_") or trigger.startswith("games_"):
+        return "games"
     return None
 
 
@@ -624,7 +644,14 @@ def everyone_hid(db, feature: str) -> bool:
         return False
     if not profiles or any("allowed_pages" not in p for p in profiles):
         return False
-    return all(_profile_hides(db, p, feature) for p in profiles)
+    # the people who use soulsync. the guest has no choices of its own (made
+    # with nothing hidden, it follows what the admins allow), and a disabled
+    # profile can't sign in: counting them meant no pause ever took effect on
+    # an install that has a guest, podcasts and audiobooks too (#2523)
+    people = [p for p in profiles if not p.get("is_guest") and not p.get("disabled")]
+    if not people:
+        return False
+    return all(_profile_hides(db, p, feature) for p in people)
 
 
 def load_paused(db) -> List[str]:
@@ -648,22 +675,132 @@ def set_paused(db, feature: str, paused: bool) -> List[str]:
     db.set_metadata(_PAUSED_KEY, json.dumps(clean))
     if load_paused(db) != clean:
         raise RuntimeError("couldn't save the background pause")
+    if not paused:
+        # the admin's switch is the one thing that turns a side back on
+        _set_latched(db, feature, False)
+    # the side's workers start or stop now, no restart (#2783)
+    try:
+        from core import sides
+        sides.changed()
+    except Exception:  # noqa: BLE001 - the reconcile catches it within a minute
+        logger.debug("sides not nudged", exc_info=True)
     return clean
+
+
+# the sides that went off for the server (#2783). a side goes off when an
+# admin paused it and every profile hid it; from then on only the admin's
+# switch turns it back on. a member showing it again in their own picker
+# changes their view, never the server (their links say it's turned off).
+_LATCH_KEY = "sides_off_for_server"
+
+
+def _latched(db) -> List[str]:
+    try:
+        raw = db.get_metadata(_LATCH_KEY)
+        got = set(json.loads(raw)) if raw else set()
+    except Exception:  # noqa: BLE001 - unreadable: the pause and the hides decide
+        return []
+    return [f for f in BACKGROUND_FEATURES if f in got]
+
+
+def _set_latched(db, feature: str, on: bool) -> None:
+    now = set(_latched(db))
+    if (feature in now) == on:
+        return
+    if on:
+        now.add(feature)
+    else:
+        now.discard(feature)
+    try:
+        db.set_metadata(_LATCH_KEY, json.dumps([f for f in BACKGROUND_FEATURES if f in now]))
+    except Exception:  # noqa: BLE001 - the next check tries again
+        logger.debug("side latch not saved", exc_info=True)
 
 
 def background_paused(db, feature: Optional[str]) -> bool:
     """the engine's question: skip this part's jobs right now? the admin asked
-    AND nobody uses it. a profile switching it back on resumes it with no
-    second step."""
+    AND nobody uses it. before it went off, a profile switching it back on
+    resumes it with no second step; once it's off for the server (#2783) only
+    the admin's switch does."""
     if feature not in BACKGROUND_FEATURES:
         return False
-    return feature in load_paused(db) and everyone_hid(db, feature)
+    if feature not in load_paused(db):
+        return False
+    if feature in _latched(db):
+        return True
+    if everyone_hid(db, feature):
+        _set_latched(db, feature, True)
+        return True
+    return False
+
+
+def side_off(db, side: str) -> bool:
+    """is this side off for the whole server (#2783)? every profile hid it
+    and an admin paused its jobs: then nothing of it starts, not just its
+    automations (core.sides). music never is."""
+    return background_paused(db, side)
+
+
+_SETUP_PAUSE_KEY = "ui_features_paused_from_setup"
+
+
+def pause_from_setup(db, purposes: Any, *, video_in_use: bool = False,
+                     force: bool = False) -> List[str]:
+    """setup said music only: pause the video side's background jobs (#2523,
+    "music only" kept scanning the jellyfin video libraries).
+
+    only ever pauses video, never unpauses anything and never touches
+    podcasts or audiobooks (an admin's own #1909 pauses stand). it leaves video
+    alone when video is in use (``video_in_use``: a video server or folder set
+    on purpose, or wishlist / watchlist / request rows) or when any admin still
+    shows Movies & TV. the pause itself only bites while every profile hides it.
+
+    without ``force`` it runs once per install (the first boot after the update,
+    for installs whose setup came before it): an admin who unpauses later stays
+    unpaused. ``force`` is setup itself finishing. returns what it paused."""
+    if not isinstance(purposes, (list, tuple)):
+        return []
+    try:
+        if not force and db.get_metadata(_SETUP_PAUSE_KEY):
+            return []
+    except Exception:  # noqa: BLE001 - unreadable: don't guess
+        return []
+
+    def done(paused: List[str]) -> List[str]:
+        try:
+            db.set_metadata(_SETUP_PAUSE_KEY, "1")
+        except Exception:  # noqa: BLE001 - it runs again next boot, which is harmless
+            logger.debug("setup pause mark not saved", exc_info=True)
+        return paused
+
+    picked = {str(p) for p in purposes}
+    if picked & {"video", "youtube"} or video_in_use:
+        return done([])
+    try:
+        admins = [p for p in (db.get_all_profiles() or []) if p.get("is_admin")]
+        if any(not _profile_hides(db, p, "video") for p in admins):
+            return done([])   # an admin still has Movies & TV on: they use it
+    except Exception:  # noqa: BLE001 - unknown: leave video running
+        return done([])
+    if "video" in load_paused(db):
+        return done([])
+    try:
+        set_paused(db, "video", True)
+    except Exception:  # noqa: BLE001 - the picker can still pause it
+        logger.warning("couldn't pause video from setup", exc_info=True)
+        return done([])
+    return done(["video"])
 
 
 def background_state(db) -> Dict[str, Dict[str, bool]]:
+    """per side: paused by an admin, hidden by everyone, and so off for the
+    server (#2783: nothing of it runs)."""
     paused = set(load_paused(db))
-    return {f: {"paused": f in paused, "everyone_hid": everyone_hid(db, f)}
-            for f in BACKGROUND_FEATURES}
+    out = {}
+    for f in BACKGROUND_FEATURES:
+        hid = everyone_hid(db, f)
+        out[f] = {"paused": f in paused, "everyone_hid": hid, "off": side_off(db, f)}
+    return out
 
 
 def payload(off: Iterable[str], chosen: bool = True, *, locked: bool = False,
@@ -692,5 +829,5 @@ __all__ = ["FEATURES", "FEATURE_IDS", "GROUPS", "PRESETS", "normalize_off", "pre
            "is_locked", "set_locked", "reset", "profile_payload", "default_payload",
            "admin_set_off", "own_off", "carry_over_2157", "save_admin_off", "admin_lock", "reset_own", "admin_payload",
            "BACKGROUND_FEATURES", "feature_for_automation", "everyone_hid", "load_paused",
-           "set_paused", "background_paused", "background_state",
+           "set_paused", "background_paused", "side_off", "background_state", "pause_from_setup",
            "payload"]

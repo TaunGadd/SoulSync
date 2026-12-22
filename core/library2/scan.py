@@ -227,6 +227,7 @@ def _persist_present_observation(
     tier: Optional[str] = None,
     conn=None,
     source='scan',
+    duration_ms: Optional[int] = None,
 ) -> Dict[str, bool]:
     """Persist one completed file observation in a short transaction.
 
@@ -289,6 +290,15 @@ def _persist_present_observation(
         elif size is not None and size != row["size"]:
             conn.execute('UPDATE lib2_track_files SET size=? WHERE id=?', (size, int(file_id)))
             changed = True
+        if duration_ms and duration_ms > 0:
+            # #2465: only an empty length is filled; a catalogue's own stays
+            cur = conn.execute(
+                "UPDATE lib2_tracks SET duration=?, updated_at=CURRENT_TIMESTAMP"
+                " WHERE id=(SELECT track_id FROM lib2_track_files WHERE id=?)"
+                " AND (duration IS NULL OR duration <= 0)",
+                (int(duration_ms), int(file_id)),
+            )
+            changed |= bool(cur.rowcount)
         conn.commit()
         return {"updated": changed, "recovered": recovered}
     finally:
@@ -380,6 +390,11 @@ def rescan_files(
                 conn, album_ids=album_ids, file_ids=file_ids,
             )
         ]
+        # #2465: the tracks the import never gave a length, read on this same
+        # snapshot (no extra connection) before any file is opened
+        need_length = _tracks_without_length(conn, [row.get("track_id") for row in rows])
+        for row in rows:
+            row["_needs_length"] = row.get("track_id") in need_length
 
     from core.library.path_resolver import is_deleted_quarantine_path
 
@@ -508,6 +523,15 @@ def _rescan_loop(database, rows, total, *, progress, stats, manual: bool = False
         moved = repoint_scanned(database, relocated)
         if moved:
             stats["paths_relocated"] = stats.get("paths_relocated", 0) + len(moved)
+        # found by a fallback, under another album folder or file name (a
+        # rename outside SoulSync, a server's made-up path): the record names
+        # the file it found from now on (path_drift.follow_found_paths)
+        from core.library2.path_drift import follow_found_paths, found_by_fallback
+        followed = follow_found_paths(database, [
+            row for row in relocated if int(row["id"]) not in moved
+            and found_by_fallback(row["path"], row.get("_found"))])
+        if followed:
+            stats["path_repointed"] += len(followed)
     if not unresolved:
         return
     repointed, ambiguous, still_missing = _reconcile_drifted_paths(
@@ -548,10 +572,17 @@ def _probe_rows(database, rows, total, *, progress, stats,
             unresolved.append(row)
             continue
         if relocated is not None and path != row["path"]:
+            row["_found"] = path
             relocated.append(row)
 
         stats["scanned"] += 1
         file_tags = read_tag_snapshot(path)
+        # #2465: only a track with no length is measured, so a scan of a
+        # library that has them costs nothing extra
+        duration_ms = None
+        if row.get("_needs_length"):
+            from core.audio_length import file_length_ms
+            duration_ms = file_length_ms(path)
         try:
             quality = probe_audio_quality(path)
         except Exception as e:  # noqa: BLE001
@@ -575,9 +606,28 @@ def _probe_rows(database, rows, total, *, progress, stats,
             "size": size,
             "tier": tier,
             "source": source,
+            "duration_ms": duration_ms,
         }))
     _flush_observations(database, pending, stats, presence)
     return unresolved
+
+
+def _tracks_without_length(conn, track_ids) -> set:
+    """The tracks among ``track_ids`` with no length yet."""
+    ids = sorted({int(t) for t in track_ids if t})
+    if not ids:
+        return set()
+    found: set = set()
+    try:
+        for start in range(0, len(ids), 500):
+            chunk = ids[start:start + 500]
+            marks = ",".join("?" for _ in chunk)
+            found.update(r[0] for r in conn.execute(
+                f"SELECT id FROM lib2_tracks WHERE id IN ({marks})"
+                " AND (duration IS NULL OR duration <= 0)", chunk))
+    except Exception as exc:  # noqa: BLE001 - a length is never worth failing a scan
+        logger.debug("track length lookup failed: %s", exc)
+    return found
 
 
 def _reconcile_drifted_paths(database, rows, *, stats, repair: bool):
@@ -674,6 +724,27 @@ def _observe_missing(database, rows, *, stats, manual: bool, ambiguous,
             stats["moved_records"] = stats.get("moved_records", 0) + len(settled)
             stats["missing"] += len(settled)
             rows = [row for row in rows if int(row["id"]) not in settled]
+    if rows:
+        # the same song is on disk under another track of the same album
+        # (a new server id adopted it as a second track) or the track has
+        # another live file: the record is settled onto it, one clear twin
+        # only, never on a drive that is away (core/library2/dead_file_twins)
+        try:
+            from core.library2.dead_file_twins import settle_unambiguous
+            # confirmed_gone: a person said the folder is gone on purpose
+            # (#2827, a removed library folder), so its root being away is
+            # the expected state, not an outage. the twin still has to be
+            # on disk to be folded onto
+            twins = settle_unambiguous(
+                database, rows,
+                root_healthy=(lambda _path: True) if confirmed_gone else None)
+        except Exception as exc:  # noqa: BLE001 - the ordinary lifecycle still runs
+            logger.error("dead-file twin settle failed during rescan: %s", exc, exc_info=True)
+            twins = {}
+        if twins:
+            stats["dead_twins_settled"] = stats.get("dead_twins_settled", 0) + len(twins)
+            stats["missing"] += len(twins)
+            rows = [row for row in rows if int(row["id"]) not in twins]
 
     # a file already confirmed missing is a known miss, not news of an outage:
     # a library someone emptied and confirmed would otherwise read as a

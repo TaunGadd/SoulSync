@@ -344,10 +344,22 @@ def register_routes(bp):
         seen = set()
         scopes = [s for s in scopes if s in ("movie", "show", "season", "episode")
                   and not (s in seen or seen.add(s))]
+        # a retry: just these items, freshly (#2718)
+        items = []
+        for it in data.get("items") or []:
+            try:
+                kind, item_id = str(it.get("kind")), int(it.get("item_id"))
+            except (AttributeError, TypeError, ValueError):
+                continue
+            if kind in ("movie", "show", "season", "episode"):
+                items.append((kind, item_id))
+        if items:
+            scopes = sorted({k for k, _ in items})
         if not scopes:
             return jsonify({"ok": False, "error": "bad scope"}), 400
         started = service.start(get_video_db(), scopes, force=bool(data.get("force")),
-                                remove=bool(data.get("remove")), reset=bool(data.get("reset")))
+                                remove=bool(data.get("remove")), reset=bool(data.get("reset")),
+                                items=items or None)
         if not started:
             return jsonify({"ok": False, "error": "A run is already in progress"}), 409
         return jsonify({"ok": True, "started": True})
@@ -356,6 +368,14 @@ def register_routes(bp):
     def overlay_apply_status():
         from core.video.overlays import service
         return jsonify(service.status())
+
+    @bp.route("/overlays/apply/cancel", methods=["POST"])
+    def overlay_apply_cancel():
+        """stop the running overlay job after the item it's on (#2718)"""
+        from core.video.overlays import service
+        if not service.cancel():
+            return jsonify({"ok": False, "error": "No run is going"}), 409
+        return jsonify({"ok": True, "cancelling": True})
 
     # ── uploaded template images ──────────────────────────────────────────────
     @bp.route("/overlays/upload", methods=["POST"])
@@ -467,13 +487,16 @@ def register_routes(bp):
     @bp.route("/overlays/preview/filmstrip", methods=["POST"])
     def overlay_preview_filmstrip():
         """Render the (unsaved) template onto N random real titles so the editor can
-        show it holds across varying data. Body: {definition, n}."""
+        show it holds across varying data. Body: {definition, n, real}: real
+        (default on) draws only each title's own values, as apply does; off,
+        sample values fill the gaps (#2495)."""
         from . import get_video_db
         from core.video.overlays import service
         data = request.get_json(silent=True) or {}
         n = max(1, min(6, int(data.get("n") or 4)))
         try:
-            frames = service.preview_filmstrip(get_video_db(), data.get("definition") or {}, n)
+            frames = service.preview_filmstrip(get_video_db(), data.get("definition") or {}, n,
+                                               real_only=data.get("real") is not False)
         except Exception:
             logger.exception("overlay filmstrip render failed")
             return jsonify({"ok": False, "frames": [], "error": "Render failed"}), 500

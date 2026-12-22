@@ -1134,6 +1134,12 @@
                 d.tmdb_id && _canManualMatch()) {
             libMore += moreItem('ihavethis', '✓', 'I have this…', 'Link this title to the copy already in your library');
         }
+        // #2793: on a library page, a copy the scan hasn't picked up (another
+        // version, an episode) is pointed at from here too
+        if (currentSource === 'library' && d.tmdb_id && (d.kind === 'movie' || d.kind === 'show') && _canManualMatch()) {
+            libMore += moreItem('locate-file', '⌖', 'Locate a file I have…', 'Add a file in a library folder as this title, where it is');
+            libMore += moreItem('import-file', '⇣', 'Import a file…', 'Import a file from the import or a download folder as this title');
+        }
         // Library management — library rows only.
         var libRow = (d.source !== 'tmdb') || d.library_id != null;
         if (ownLibItem && libRow && (d.kind === 'movie' || d.kind === 'show') && window.VideoLibraryTab && currentSource === 'library') {
@@ -1210,7 +1216,13 @@
         }
         var links = externalLinks(d);
         var more = moreGroup('Get', getMore) + moreGroup('Library', libMore) + moreGroup('Open on', links);
-        var html = primary + companions;
+        // Play in soulsync's own player (#2525): first, once the server says
+        // this profile can play it; the media server's Play stays beside it
+        var spLib = ((d.kind === 'movie' || d.kind === 'show') && ownLibItem)
+            ? (d.source !== 'tmdb' ? d.id : d.library_id) : null;
+        var spPlay = (spLib != null && window.VideoPlay)
+            ? VideoPlay.detailButton({ kind: d.kind, libraryId: spLib, title: d.title || '' }) : '';
+        var html = spPlay + primary + companions;
         // One button instead of many. With a single item behind it the menu is
         // pure overhead, so that item just rides in the main row.
         if (more) {
@@ -1223,6 +1235,7 @@
                 '</div>';
         }
         a.innerHTML = html;
+        if (spPlay) VideoPlay.hydrate(a);
     }
 
     function moreCount(html) { return (html.match(/<button/g) || []).length; }
@@ -1372,7 +1385,11 @@
                 '<input class="vht-search" type="search" placeholder="Search your ' + kindNoun + '\u2026" ' +
                     'autocomplete="off" value="' + esc(d.title || '') + '">' +
                 '<div class="vht-results" data-vht-results></div>' +
-                '<div class="vht-foot"><button type="button" data-vht="close">Cancel</button>' +
+                '<div class="vht-foot">' +
+                // #2793: a copy the library doesn't list yet: point at the file
+                '<button type="button" data-vht="locate" title="Pick the file in a library folder and add it where it is">Locate the file\u2026</button>' +
+                '<button type="button" data-vht="import" title="Import a file from the import or a download folder as this title">Import a file\u2026</button>' +
+                '<button type="button" data-vht="close" style="margin-left:auto">Cancel</button>' +
                 '<button class="vht-link" type="button" data-vht="link" disabled>Link selected</button></div>' +
             '</div>';
         document.body.appendChild(ov);
@@ -1423,6 +1440,7 @@
                 var w = c.getAttribute('data-vht');
                 if (w === 'close') { closeHaveThisModal(); return; }
                 if (w === 'link') { doLink(); return; }
+                if (w === 'locate' || w === 'import') { openLocateFileModal(w); return; }
             }
             var pick = e.target.closest('[data-vht-pick]');
             if (pick) {
@@ -1489,6 +1507,253 @@
         input.focus();
         try { input.select(); } catch (e) { /* noop */ }
         kick();   // the TMDB title is pre-filled — search it immediately
+    }
+
+    // ── "I have this" for a file SoulSync hasn't indexed (#2793) ───────────────
+    // Locate: a file already in one of your video library folders is added as
+    // this title where it is (nothing on disk changes). Import: a file in the
+    // import folder or a download folder goes through the download importer as
+    // this title, the original kept unless you pick Move. Browsing is limited to
+    // those folders server-side.
+    var _vlfStyled = false;
+    function _locateFileStyles() {
+        _deleteTitleStyles();
+        if (_vlfStyled) return; _vlfStyled = true;
+        var css =
+            '.vlf-path{display:flex;gap:8px;margin:12px 18px 0;}' +
+            '.vlf-path .vht-search{margin:0;flex:1;min-width:0;font-family:ui-monospace,monospace;font-size:12px;}' +
+            '.vlf-path button,.vlf-opts button{padding:8px 12px;font-size:13px;border-radius:10px;cursor:pointer;' +
+            'border:1px solid var(--line-a10,currentColor);background:none;color:inherit;}' +
+            '.vlf-list{overflow-y:auto;max-height:34vh;padding:8px 12px 0;}' +
+            '.vlf-row{display:flex;align-items:center;gap:10px;width:100%;text-align:left;padding:7px 8px;border:0;' +
+            'border-radius:8px;background:none;color:inherit;cursor:pointer;font-size:13px;}' +
+            '.vlf-row:hover{background:var(--surface-2,transparent);}' +
+            '.vlf-row--sel{outline:1px solid var(--accent-color,currentColor);}' +
+            '.vlf-ico{width:18px;text-align:center;opacity:.6;flex:none;}' +
+            '.vlf-name{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}' +
+            '.vlf-size{opacity:.5;font-size:12px;flex:none;}' +
+            '.vlf-opts{display:flex;flex-wrap:wrap;gap:10px;align-items:center;padding:10px 18px 0;font-size:13px;}' +
+            '.vlf-opts input[type=number]{width:64px;padding:6px 8px;color:inherit;background:none;' +
+            'border:1px solid var(--line-a10,currentColor);border-radius:8px;}' +
+            '.vlf-opts select{max-width:100%;padding:6px 8px;color:inherit;background:var(--bg-secondary,none);' +
+            'border:1px solid var(--line-a10,currentColor);border-radius:8px;}' +
+            '.vlf-opts label{display:flex;gap:6px;align-items:center;}';
+        var st = document.createElement('style');
+        st.textContent = css;
+        document.head.appendChild(st);
+    }
+
+    function _vlfSize(n) {
+        n = Number(n) || 0;
+        if (n >= 1e9) return (n / 1e9).toFixed(1) + ' GB';
+        if (n >= 1e6) return Math.round(n / 1e6) + ' MB';
+        return Math.max(1, Math.round(n / 1e3)) + ' KB';
+    }
+
+    function closeLocateFileModal() {
+        var ov = document.querySelector('.vht-overlay[data-vlf]');
+        if (ov) ov.remove();
+        document.removeEventListener('keydown', _vlfKey);
+    }
+    function _vlfKey(e) {
+        if (e.key === 'Escape') closeLocateFileModal();
+    }
+
+    function openLocateFileModal(mode) {
+        if (!data || !data.tmdb_id || (data.kind !== 'movie' && data.kind !== 'show')) return;
+        mode = mode === 'import' ? 'import' : 'locate';
+        _locateFileStyles();
+        closeHaveThisModal();
+        closeLocateFileModal();
+        var d = data, kind = d.kind, isShow = kind === 'show';
+        var title = mode === 'locate' ? 'Locate the file' : 'Import a file';
+        var sub = mode === 'locate'
+            ? 'Pick the file in one of your video library folders. It is added as <b>' + esc(d.title || '') +
+              '</b> where it is: nothing is renamed, moved or copied.'
+            : 'Pick a finished file in the import folder or a download folder. It goes in as <b>' +
+              esc(d.title || '') + '</b> through the importer, named by your template, and a copy that isn’t ' +
+              'better than the one you have is refused, never written over.';
+        var ov = document.createElement('div');
+        ov.className = 'vht-overlay';
+        ov.setAttribute('data-vlf', mode);
+        ov.innerHTML =
+            '<div class="vht-modal" role="dialog" aria-modal="true" aria-label="' + title + '">' +
+                '<div class="vht-head"><div>' +
+                    '<div class="vht-title">' + title + '</div>' +
+                    '<div class="vht-sub">' + sub + '</div>' +
+                '</div><button class="vht-x" type="button" data-vlf-act="close" aria-label="Close">✕</button></div>' +
+                '<div class="vlf-path"><input class="vht-search" type="text" data-vlf-path ' +
+                    'placeholder="Browse below, or paste a path as SoulSync sees it" autocomplete="off" spellcheck="false">' +
+                    '<button type="button" data-vlf-act="go">Go</button></div>' +
+                '<div class="vlf-list" data-vlf-list></div>' +
+                (isShow ? '<div class="vlf-opts"><label>Season <input type="number" min="0" data-vlf-season></label>' +
+                    '<label>Episode <input type="number" min="0" data-vlf-episode></label></div>' : '') +
+                (mode === 'import' ? '<div class="vlf-opts"><label>Library <select data-vlf-library>' +
+                    '<option value="">Where your rules put it</option></select></label></div>' +
+                    '<div class="vlf-opts"><label><input type="radio" name="vlf-transfer" value="keep" checked> ' +
+                    'Keep the original (hardlink where the disk allows, else a copy)</label>' +
+                    '<label><input type="radio" name="vlf-transfer" value="move"> Move it</label></div>' : '') +
+                '<div class="vdt-body" data-vlf-preview></div>' +
+                '<div class="vht-foot"><button type="button" data-vlf-act="close">Cancel</button>' +
+                '<button class="vht-link" type="button" data-vlf-act="confirm" disabled>' +
+                    (mode === 'locate' ? 'Add to library' : 'Import') + '</button></div>' +
+            '</div>';
+        document.body.appendChild(ov);
+        document.addEventListener('keydown', _vlfKey);
+        var pathInput = ov.querySelector('[data-vlf-path]');
+        var list = ov.querySelector('[data-vlf-list]');
+        var prev = ov.querySelector('[data-vlf-preview]');
+        var go = ov.querySelector('[data-vlf-act="confirm"]');
+        var seasonIn = ov.querySelector('[data-vlf-season]');
+        var episodeIn = ov.querySelector('[data-vlf-episode]');
+        var libSel = ov.querySelector('[data-vlf-library]');
+        var picked = null, seq = 0, ready = false;
+        if (seasonIn && typeof selectedSeason === 'number') seasonIn.value = selectedSeason;
+
+        function body(extra) {
+            var b = { kind: kind, purpose: mode, tmdb_id: d.tmdb_id, title: d.title || '', year: d.year || null,
+                path: picked };
+            if (isShow) {
+                if (seasonIn.value !== '') b.season = parseInt(seasonIn.value, 10);
+                if (episodeIn.value !== '') b.episode = parseInt(episodeIn.value, 10);
+            }
+            if (libSel && libSel.value) b.library = libSel.value;
+            for (var k in (extra || {})) b[k] = extra[k];
+            return b;
+        }
+        function post(url, payload) {
+            return fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(payload) })
+                .then(function (r) { return r.json().catch(function () { return {}; }); });
+        }
+        function browse(path) {
+            var my = ++seq;
+            list.innerHTML = '<div class="vht-hint">Reading the folder…</div>';
+            fetch('/api/video/import/locate/browse?kind=' + kind + '&purpose=' + mode +
+                '&path=' + encodeURIComponent(path || ''), { headers: { 'Accept': 'application/json' } })
+                .then(function (r) { return r.json().catch(function () { return {}; }); })
+                .then(function (res) {
+                    if (my !== seq || !document.body.contains(ov)) return;
+                    if (!res || !res.success) {
+                        list.innerHTML = '<div class="vht-hint">' + esc((res && res.error) || 'Couldn’t read that folder.') + '</div>';
+                        return;
+                    }
+                    pathInput.value = res.path || '';
+                    var rows = '';
+                    if (res.path) rows += '<button class="vlf-row" type="button" data-vlf-dir="' + esc(res.parent || '') + '">' +
+                        '<span class="vlf-ico">↑</span><span class="vlf-name">' + (res.parent ? 'Up' : 'All folders') + '</span></button>';
+                    (res.dirs || []).forEach(function (x) {
+                        rows += '<button class="vlf-row" type="button" data-vlf-dir="' + esc(x.path) + '"' +
+                            (x.reachable === false ? ' disabled title="SoulSync can’t reach this folder"' : '') + '>' +
+                            '<span class="vlf-ico">▸</span><span class="vlf-name">' + esc(x.name) + '</span>' +
+                            (x.reachable === false ? '<span class="vlf-size">not reachable</span>' : '') + '</button>';
+                    });
+                    (res.files || []).forEach(function (x) {
+                        rows += '<button class="vlf-row' + (x.path === picked ? ' vlf-row--sel' : '') + '" type="button" data-vlf-file="' + esc(x.path) + '">' +
+                            '<span class="vlf-ico">▶</span><span class="vlf-name">' + esc(x.name) + '</span>' +
+                            '<span class="vlf-size">' + _vlfSize(x.size) + '</span></button>';
+                    });
+                    if (!res.path && !(res.dirs || []).length) {
+                        rows = '<div class="vht-hint">' + (mode === 'locate'
+                            ? 'No video library folders are set up yet (Settings › Folders › Video).'
+                            : 'No import folder or download folder is set up yet.') + '</div>';
+                    } else if (res.path && !(res.dirs || []).length && !(res.files || []).length) {
+                        rows += '<div class="vht-hint">No folders or video files here.</div>';
+                    }
+                    if (res.truncated) rows += '<div class="vht-hint">Only the first entries are shown. Paste the path to go straight to the file.</div>';
+                    list.innerHTML = rows;
+                })
+                .catch(function () { if (my === seq) list.innerHTML = '<div class="vht-hint">Couldn’t reach the server.</div>'; });
+        }
+        function preview() {
+            ready = false; go.disabled = true;
+            if (!picked) { prev.innerHTML = ''; return; }
+            var my = ++seq;
+            prev.innerHTML = '<div class="vht-hint">Checking the file…</div>';
+            post('/api/video/import/locate/preview', body()).then(function (res) {
+                if (my !== seq || !document.body.contains(ov)) return;
+                if (!res || !res.success) {
+                    prev.innerHTML = '<div class="vdt-block">' + esc((res && res.error) || 'Couldn’t check that file.') + '</div>';
+                    return;
+                }
+                if (isShow) {
+                    if (seasonIn.value === '' && res.season != null) seasonIn.value = res.season;
+                    if (episodeIn.value === '' && res.episode != null) episodeIn.value = res.episode;
+                }
+                if (libSel && res.libraries && libSel.options.length === 1) {
+                    res.libraries.forEach(function (p) {
+                        var o = document.createElement('option'); o.value = p; o.textContent = p; libSel.appendChild(o);
+                    });
+                }
+                var f = res.file || {}, html = '<ul class="vdt-list">';
+                html += '<li>' + esc(_vlfSize(f.size)) + (f.quality ? ' · ' + esc(f.quality) : '') +
+                    (f.source ? ' · ' + esc(f.source) : '') + '<span class="vdt-path">' + esc(res.path) + '</span></li>';
+                (res.copies || []).forEach(function (c) {
+                    html += '<li>You have: ' + esc(c.quality || 'a copy') + (c.size ? ' · ' + esc(_vlfSize(c.size)) : '') +
+                        '<span class="vdt-path">' + esc(c.path || '') + '</span></li>';
+                });
+                if (res.plan && res.plan.dest) html += '<li>Goes to<span class="vdt-path">' + esc(res.plan.dest) + '</span></li>';
+                html += '</ul>';
+                (res.warnings || []).forEach(function (w) { html += '<div class="vdt-note">' + esc(w) + '</div>'; });
+                if (res.blocked) html += '<div class="vdt-block">' + esc(res.blocked) + '</div>';
+                prev.innerHTML = html;
+                ready = !res.blocked;
+                go.disabled = !ready;
+            }).catch(function () { if (my === seq) prev.innerHTML = '<div class="vdt-block">Couldn’t reach the server.</div>'; });
+        }
+        function confirmIt() {
+            if (!ready || !picked) return;
+            go.disabled = true;
+            var transfer = (ov.querySelector('input[name="vlf-transfer"]:checked') || {}).value || 'keep';
+            var url = mode === 'locate' ? '/api/video/import/locate/register' : '/api/video/import/locate/import';
+            go.textContent = mode === 'locate' ? 'Adding…' : 'Starting…';
+            post(url, body(mode === 'import' ? { transfer: transfer } : null)).then(function (res) {
+                if (res && res.success) {
+                    closeLocateFileModal();
+                    toast(res.message || (mode === 'locate' ? 'Added to your library' : 'Importing'));
+                    if (mode === 'locate') {
+                        if (kind === 'movie') loadMovie(currentId, currentSource);
+                        else loadShow(currentId, currentSource);
+                    }
+                } else {
+                    go.disabled = false;
+                    go.textContent = mode === 'locate' ? 'Add to library' : 'Import';
+                    toast((res && res.error) || 'That didn’t work', 'error');
+                }
+            }).catch(function () {
+                go.disabled = false;
+                go.textContent = mode === 'locate' ? 'Add to library' : 'Import';
+                toast('Couldn’t reach the server', 'error');
+            });
+        }
+        function goPath() {
+            var p = pathInput.value.trim();
+            if (/\.(mkv|mp4|avi|m4v|mov|ts|wmv|mpg|mpeg|webm|flv|m2ts)$/i.test(p)) { picked = p; preview(); return; }
+            browse(p);
+        }
+        ov.addEventListener('click', function (e) {
+            var c = e.target.closest('[data-vlf-act]');
+            if (c) {
+                var w = c.getAttribute('data-vlf-act');
+                if (w === 'close') { closeLocateFileModal(); return; }
+                if (w === 'go') { goPath(); return; }
+                if (w === 'confirm') { confirmIt(); return; }
+            }
+            var dir = e.target.closest('[data-vlf-dir]');
+            if (dir && !dir.disabled) { browse(dir.getAttribute('data-vlf-dir')); return; }
+            var file = e.target.closest('[data-vlf-file]');
+            if (file) {
+                picked = file.getAttribute('data-vlf-file');
+                var rows = list.querySelectorAll('.vlf-row');
+                for (var i = 0; i < rows.length; i++) rows[i].classList.toggle('vlf-row--sel', rows[i] === file);
+                preview();
+                return;
+            }
+            if (e.target === ov) closeLocateFileModal();
+        });
+        pathInput.addEventListener('keydown', function (e) { if (e.key === 'Enter') { e.preventDefault(); goPath(); } });
+        [seasonIn, episodeIn, libSel].forEach(function (el) { if (el) el.addEventListener('change', preview); });
+        browse('');
     }
 
     // ── Delete Show / Delete Movie ──────────────────────────────────────────
@@ -1665,6 +1930,7 @@
                         return;
                     }
                     closeDeleteTitleModal();
+                    if (window.VideoPlay) VideoPlay.forget();   // its Play buttons go with it (#2525)
                     toast('Deleted “' + p.title + '”' +
                         (res.server_refresh === 'failed' ? '. Your media server didn’t answer the rescan; it catches up on its own scan.' : ''),
                         res.server_refresh === 'failed' ? 'warning' : 'success');
@@ -1726,6 +1992,7 @@
             .then(function (res) {
                 btn.disabled = false;
                 if (!res || !res.ok) throw new Error();
+                if (window.VideoPlay) VideoPlay.forget();   // Play / Resume reads again (#2525)
                 // Mirror what the backend did so the page reacts instantly.
                 data.watched = target;
                 if (kind === 'movie') {
@@ -2750,7 +3017,7 @@
         if (yt) { host.innerHTML = ''; return; }
         host.innerHTML = VIEWS.map(function (v) {
             return '<button class="vd-vt-btn' + (v.id === seasonView ? ' vd-vt-btn--active' : '') +
-                '" type="button" data-vd-view="' + v.id + '" title="' + v.label + '">' +
+                '" type="button" data-own-size data-vd-view="' + v.id + '" title="' + v.label + '">' +
                 '<span class="vd-vt-ic">' + v.ic + '</span></button>';
         }).join('');
     }
@@ -3075,6 +3342,7 @@
             .then(function (res) {
                 btn.disabled = false;
                 if (!res || !res.ok) throw new Error();
+                if (window.VideoPlay) VideoPlay.forget();   // Play / Resume reads again (#2525)
                 if (data !== d0) return;
                 // mirror the backend so the rows and the hero count move at once
                 var n = 0, total = 0;
@@ -3480,12 +3748,22 @@
                 data = d; menuOpen = false; missingOnly = false; restoreView();
                 selectedSeason = initialSeasonNum(d);
                 if (hideSpecials && selectedSeason === 0 && hasHideableSpecials(d)) selectedSeason = defaultSeasonNum(navSeasons());
+                var asked = wantSeason;
+                if (asked != null && seasonByNum(asked)) selectedSeason = asked;
+                wantSeason = null;
                 var mt = q('[data-vd-missing-toggle]');
                 if (mt) { mt.hidden = !(d.seasons && d.seasons.length); mt.classList.remove('vd-missing-toggle--on'); }
                 syncSpecialsToggle(d);
                 renderBillboard(d);
                 renderFacts(null, [], []);
                 renderViewToggle(); renderSeasonNav(); ensureSeasonEpisodes();
+                if (asked != null && selectedSeason === asked) {
+                    // the season it was opened for: its episodes in view
+                    requestAnimationFrame(function () {
+                        var eps = q('[data-vd-episodes]');
+                        if (eps && eps.scrollIntoView) eps.scrollIntoView({ block: 'start' });
+                    });
+                }
                 startDlTracking();   // resume any in-flight grabs for this show
                 var sub = document.querySelector('.video-subpage[data-video-subpage="video-show-detail"]');
                 if (sub) sub.scrollTop = 0;
@@ -4199,8 +4477,21 @@
     }
 
     // ── events ────────────────────────────────────────────────────────────────
+    // a season asked for by the link that opened the show (a request's season
+    // badge, #2716): selected and in view once the show loads. a reload or Back
+    // reads it from the address (?season=N); a redirect to the library copy keeps it
+    var wantSeason = null;
+    function seasonInUrl() {
+        try {
+            var v = new URLSearchParams(window.location.search).get('season');
+            return v == null || v === '' || isNaN(+v) ? null : +v;
+        } catch (e) { return null; }
+    }
     function onOpen(e) {
         if (!e || !e.detail) return;
+        if (e.detail.season != null && !isNaN(+e.detail.season)) wantSeason = +e.detail.season;
+        else if (e.detail._restore) wantSeason = seasonInUrl();
+        else if (!e.detail._replace) wantSeason = null;
         stopDlTracking(); _dlReset();   // fresh download-tracking state per opened title
         var src = e.detail.source || 'library';
         if (e.detail.kind === 'movie') loadMovie(e.detail.id, src);
@@ -4243,7 +4534,150 @@
         }
     }
 
+
+    // ── page layout (#2498) ───────────────────────────────────────────────────
+    // how this profile likes its movie and show pages: the cinematic page as it
+    // always was, a compact one for managing, or each part set on its own.
+    // kept per profile on the server (core/video/detail_layout.py); the page's
+    // roots carry the choices as data attributes and the css does the rest
+    var LAYOUT_PARTS = {
+        backdrop: [['full', 'Full'], ['tall', 'Tall'], ['medium', 'Medium'], ['short', 'Short']],
+        title: [['large', 'Large'], ['medium', 'Medium'], ['small', 'Small']],
+        overview: [['full', 'Whole story'], ['clamped', 'A few lines'], ['hidden', 'Hidden']],
+        details: [['shown', 'Shown'], ['hidden', 'Hidden']]
+    };
+    var LAYOUT_PART_LABELS = { backdrop: 'Backdrop', title: 'Title or logo', overview: 'Story', details: 'Ratings, awards, crew and links' };
+    var LAYOUT_PRESETS = [
+        ['expanded', 'Expanded', 'The whole backdrop, the full story and every detail.'],
+        ['standard', 'Standard', 'The cinematic page, as it always was.'],
+        ['compact', 'Compact', 'A slim header, straight to seasons, episodes and files.']
+    ];
+    // each look's parts, as core/video/detail_layout.PRESETS has them
+    var LAYOUT_PRESET_PARTS = {
+        expanded: { backdrop: 'full', title: 'large', overview: 'full', details: 'shown' },
+        standard: { backdrop: 'tall', title: 'large', overview: 'clamped', details: 'shown' },
+        compact: { backdrop: 'short', title: 'small', overview: 'hidden', details: 'hidden' }
+    };
+    var pageLayout = null;
+
+    function layoutFor(kind) {
+        var l = pageLayout && pageLayout[kind];
+        return l || { layout: 'standard', backdrop: 'tall', title: 'large', overview: 'clamped', details: 'shown' };
+    }
+    function applyLayout() {
+        ['movie', 'show'].forEach(function (kind) {
+            var r = document.querySelector('[data-video-detail="' + kind + '"]');
+            if (!r) return;
+            var l = layoutFor(kind);
+            r.setAttribute('data-vd-layout', l.layout);
+            r.setAttribute('data-vd-backdrop-size', l.backdrop);
+            r.setAttribute('data-vd-title-size', l.title);
+            r.setAttribute('data-vd-overview-mode', l.overview);
+            r.setAttribute('data-vd-details', l.details);
+        });
+    }
+    function loadLayout() {
+        return fetch('/api/video/detail-layout', { headers: { Accept: 'application/json' } })
+            .then(function (r) { return r.ok ? r.json() : null; })
+            .then(function (d) { if (d && d.layout) { pageLayout = d.layout; applyLayout(); renderLayoutPanel(); } })
+            .catch(function () { /* the page as it always was */ });
+    }
+    function saveLayout(kind, change) {
+        var body = {}; body[kind] = change;
+        // shown at once; the server's answer settles it
+        var mine = change.layout
+            ? Object.assign({ layout: change.layout }, LAYOUT_PRESET_PARTS[change.layout])
+            : Object.assign({}, layoutFor(kind), change, { layout: 'custom' });
+        // a mix that lands on a look is that look, as the server names it
+        Object.keys(LAYOUT_PRESET_PARTS).forEach(function (name) {
+            var p = LAYOUT_PRESET_PARTS[name];
+            if (Object.keys(p).every(function (k) { return mine[k] === p[k]; })) mine.layout = name;
+        });
+        pageLayout = Object.assign({}, pageLayout || {}); pageLayout[kind] = mine;
+        applyLayout(); renderLayoutPanel();
+        fetch('/api/video/detail-layout', {
+            method: 'PUT', headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+            body: JSON.stringify(body)
+        }).then(function (r) { return r.ok ? r.json() : null; })
+            .then(function (d) {
+                if (d && d.layout) { pageLayout = d.layout; applyLayout(); renderLayoutPanel(); return; }
+                if (typeof showToast === 'function') showToast('Couldn’t save the page layout', 'error');
+            })
+            .catch(function () { if (typeof showToast === 'function') showToast('Couldn’t save the page layout', 'error'); });
+    }
+    function layoutPanel() { var r = root(); return r ? r.querySelector('[data-vd-layout-panel]') : null; }
+    function renderLayoutPanel() {
+        var panel = layoutPanel();
+        if (!panel || panel.hidden) return;
+        var kind = currentKind === 'show' ? 'show' : 'movie';
+        var l = layoutFor(kind);
+        var noun = kind === 'show' ? 'show' : 'movie';
+        panel.innerHTML =
+            '<div class="vd-lp-head"><strong>Customize ' + noun + ' pages</strong>' +
+                '<span>For this profile, on every ' + noun + '. Each pick saves at once.</span></div>' +
+            '<div class="vd-lp-presets" role="radiogroup" aria-label="Look">' +
+                LAYOUT_PRESETS.map(function (p) {
+                    var on = l.layout === p[0];
+                    return '<button type="button" class="vd-lp-preset' + (on ? ' is-on' : '') + '" role="radio" aria-checked="' + on +
+                        '" data-vd-layout-preset="' + p[0] + '"><b>' + p[1] + '</b><span>' + p[2] + '</span></button>';
+                }).join('') +
+            '</div>' +
+            Object.keys(LAYOUT_PARTS).map(function (part) {
+                return '<div class="vd-lp-row"><span class="vd-lp-label">' + LAYOUT_PART_LABELS[part] + '</span>' +
+                    '<div class="vd-lp-seg" role="radiogroup" aria-label="' + LAYOUT_PART_LABELS[part] + '">' +
+                    LAYOUT_PARTS[part].map(function (o) {
+                        var on = l[part] === o[0];
+                        return '<button type="button" role="radio" aria-checked="' + on + '" class="' + (on ? 'is-on' : '') +
+                            '" data-vd-layout-part="' + part + '" data-vd-layout-value="' + o[0] + '">' + o[1] + '</button>';
+                    }).join('') + '</div></div>';
+            }).join('') +
+            (l.layout === 'custom' ? '<p class="vd-lp-note">Your own mix. Pick a look above to start again from it.</p>' : '');
+    }
+    function toggleLayoutPanel(btn) {
+        var r = root(); if (!r) return;
+        var panel = r.querySelector('[data-vd-layout-panel]');
+        if (!panel) {
+            panel = document.createElement('div');
+            panel.className = 'vd-layout-panel';
+            panel.setAttribute('data-vd-layout-panel', '');
+            panel.setAttribute('role', 'dialog');
+            panel.setAttribute('aria-label', 'Customize page');
+            panel.hidden = true;
+            btn.insertAdjacentElement('afterend', panel);
+        }
+        panel.hidden = !panel.hidden;
+        btn.setAttribute('aria-expanded', panel.hidden ? 'false' : 'true');
+        if (!panel.hidden) {
+            // under the button, wherever the page is scrolled to
+            var box = btn.getBoundingClientRect();
+            panel.style.top = Math.round(box.bottom + 8) + 'px';
+            panel.style.right = Math.max(12, Math.round(window.innerWidth - box.right)) + 'px';
+        }
+        renderLayoutPanel();
+    }
+    function closeLayoutPanel() {
+        document.querySelectorAll('[data-vd-layout-panel]').forEach(function (p) { p.hidden = true; });
+        document.querySelectorAll('[data-vd-customize]').forEach(function (b) { b.setAttribute('aria-expanded', 'false'); });
+    }
+    // true when the click was the panel's own
+    function onLayoutClick(e) {
+        var btn = e.target.closest('[data-vd-customize]');
+        if (btn) { e.preventDefault(); toggleLayoutPanel(btn); return true; }
+        var kind = currentKind === 'show' ? 'show' : 'movie';
+        var preset = e.target.closest('[data-vd-layout-preset]');
+        if (preset) { saveLayout(kind, { layout: preset.getAttribute('data-vd-layout-preset') }); return true; }
+        var part = e.target.closest('[data-vd-layout-part]');
+        if (part) {
+            var change = {}; change[part.getAttribute('data-vd-layout-part')] = part.getAttribute('data-vd-layout-value');
+            saveLayout(kind, change); return true;
+        }
+        if (e.target.closest('[data-vd-layout-panel]')) return true;
+        closeLayoutPanel();
+        return false;
+    }
+
     function onClick(e) {
+        if (onLayoutClick(e)) return;
         var popBtn = e.target.closest('[data-vd-pop]');
         if (popBtn) { e.preventDefault(); e.stopPropagation(); togglePop(popBtn); return; }
         // any other click closes an open ⋯ menu (the item clicked still runs below)
@@ -4427,6 +4861,8 @@
             else if (which === 'sync-movie') syncMovieNow(act);
             else if (which === 'watched-toggle') toggleWatchedState(act);
             else if (which === 'ihavethis') openHaveThisModal();
+            else if (which === 'locate-file') openLocateFileModal('locate');
+            else if (which === 'import-file') openLocateFileModal('import');
             else if (which === 'unlink') unlinkManualMatch();
             else if (which === 'delete-title') openDeleteTitleModal(act.getAttribute('data-vd-del-id'));
             else if (which === 'file-history' && window.VideoLibraryTab) window.VideoLibraryTab.open('history');
@@ -5065,6 +5501,11 @@
 
     function init() {
         window.SoulSyncVideoDetail = detailBridge;
+        applyLayout();
+        loadLayout();
+        // another profile has its own page layout
+        window.addEventListener('ss:webui-profile-context-changed', function () { closeLayoutPanel(); loadLayout(); });
+        document.addEventListener('keydown', function (e) { if (e.key === 'Escape') closeLayoutPanel(); });
         document.addEventListener('soulsync:video-open-detail', onOpen);
         document.addEventListener('click', onClick);
         // the More menu is pinned to the screen, so it can't follow the page:

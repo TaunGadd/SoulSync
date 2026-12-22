@@ -526,7 +526,8 @@ async function startStream(searchResult) {
             username: searchResult.username,
             filename: searchResult.filename,
             image_url: searchResult.image_url || searchResult.album_cover_url || null,
-            is_preview: !!searchResult.preview
+            is_preview: !!searchResult.preview,
+            play_context: searchResult.play_context || null
         });
 
         showLoadingAnimation();
@@ -898,6 +899,16 @@ async function startAudioPlayback(isCurrent = () => true, signal, handoff = null
                 return { status: 'played' }; // HTMLMediaElement.play acknowledged playback.
 
             } catch (playError) {
+                // the browser wants a click before sound starts (a page opened
+                // by a link, a story that starts its own soundtrack): nothing is
+                // wrong with the song, so no retries and no "Playback failed".
+                // it stays loaded and the play button starts it (#2483)
+                if (playError && playError.name === 'NotAllowedError') {
+                    if (!isCurrent()) return { status: 'superseded' };
+                    hideLoadingAnimation();
+                    setPlayingState(false);
+                    return { status: 'blocked' };
+                }
                 retryCount++;
                 console.warn(`⚠️ Audio play attempt ${retryCount} failed:`, playError.message);
 
@@ -2841,6 +2852,7 @@ async function playQueueItem(index, options = {}) {
     const generation = npPlaybackGeneration;
     const signal = npPlaybackAbort.signal;
     const isCurrent = () => generation === npPlaybackGeneration && !signal.aborted && (!options.isCurrent || options.isCurrent());
+    let autoplayBlocked = false;   // the browser held the sound for a click (#2483)
     if (!isCurrent()) return { status: 'superseded' };
     let releaseSetup;
     if (index < 0 || index >= npQueue.length) return { status: 'empty' };
@@ -2911,9 +2923,11 @@ async function playQueueItem(index, options = {}) {
             if (!result.success) throw new Error(result.error || 'Preview unavailable');
             if (audioPlayer) audioPlayer.loop = (npRepeatMode === 'one');
             const playback = await startAudioPlayback(isCurrent, signal);
+            autoplayBlocked = playback?.status === 'blocked';
             if (playback?.status !== 'played') {
                 if (playback?.status === 'superseded') return playback;
-                throw new Error(playback?.error || 'Playback did not start');
+                // a refused autoplay is loaded and waiting for play, not a bad track
+                if (playback?.status !== 'blocked') throw new Error(playback?.error || 'Playback did not start');
             }
         } else if (track.is_library) {
             const previousSetup = npPlaybackSetup;
@@ -2977,9 +2991,11 @@ async function playQueueItem(index, options = {}) {
             // Re-apply repeat-one loop property
             if (audioPlayer) audioPlayer.loop = (npRepeatMode === 'one');
             const playback = await startAudioPlayback(isCurrent, signal, options.handoff || null);
+            autoplayBlocked = playback?.status === 'blocked';
             if (playback?.status !== 'played') {
                 if (playback?.status === 'superseded') return playback;
-                throw new Error(playback?.error || 'Playback did not start');
+                // a refused autoplay is loaded and waiting for play, not a bad track
+                if (playback?.status !== 'blocked') throw new Error(playback?.error || 'Playback did not start');
             }
         } else {
             // Non-library (stream) tracks cannot be queued for auto-advance
@@ -3023,6 +3039,7 @@ async function playQueueItem(index, options = {}) {
 
     renderNpQueue();
     updateNpPrevNextButtons();
+    if (autoplayBlocked) return { status: 'blocked' };
     return { status: (track.is_library || preview) ? 'played' : 'unsupported' };
 }
 
@@ -4115,6 +4132,15 @@ function initMediaSession() {
     } catch (e) { /* some browsers don't support seekto — handlers above still work */ }
 }
 
+// Verification playback (quarantine / unverified review + A/B compare) is for
+// checking whether a downloaded file is the right song, not listening — keep it
+// out of play history, stats, taste/mixes, and now-playing / scrobbles.
+function _isNonCountingPlayContext(ctx) {
+    if (!ctx || typeof ctx !== 'object') return false;
+    const type = String(ctx.type || '').trim().toLowerCase();
+    return type === 'quarantine' || type === 'review';
+}
+
 // Log a SoulSync play once a track has been heard ~10s — feeds 'recently
 // played' + smart-radio recency. 10s is a "play" for SoulSync's own stats,
 // but it is NOT a scrobble: the row only becomes scrobble-eligible via
@@ -4124,9 +4150,9 @@ let npPlayId = null;
 let npPlayGeneration = 0;
 function npMaybeLogPlay() {
     if (npPlayLogged || !currentTrack || !audioPlayer) return;
-    // a 30s clip isn't a listen: it would land in recently played and
-    // smart-radio recency for a song nobody heard
-    if (currentTrack.is_preview) return;
+    // a 30s clip or a quarantine/review check isn't a listen: it would land
+    // in recently played, stats, and smart-radio recency for a song nobody chose to listen to
+    if (currentTrack.is_preview || _isNonCountingPlayContext(currentTrack.play_context)) return;
     if (!isFinite(audioPlayer.currentTime) || audioPlayer.currentTime < 10) return;
     npPlayLogged = true;   // set first so a slow request can't double-fire
     const gen = npPlayGeneration;   // a late response for a skipped track must not claim this track's id
@@ -4159,7 +4185,7 @@ function npMaybeLogPlay() {
 let npNowPlayingSent = false;
 function npMaybeSendNowPlaying() {
     if (npNowPlayingSent || !currentTrack || !audioPlayer) return;
-    if (currentTrack.is_preview) return;
+    if (currentTrack.is_preview || _isNonCountingPlayContext(currentTrack.play_context)) return;
     if (!isFinite(audioPlayer.currentTime) || audioPlayer.currentTime < 1) return;
     npNowPlayingSent = true;   // set first so a slow request can't double-fire
     try {

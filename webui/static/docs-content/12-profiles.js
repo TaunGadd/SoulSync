@@ -166,6 +166,7 @@ The same rows show in the editor, on each template and in the global policy. Any
 
 - **Connect their own accounts**: Spotify, Tidal, ListenBrainz, Last.fm, their Plex user or Navidrome login
 - **Own library**: their downloads go to their own folder and server library (set per person)
+- **What they see**: on the shared library, a person can see **only their own music** instead of the whole library. Their own is what they asked for, what they liked or starred, what is in their playlists (their own, mirrored and shared ones they belong to) and what they played in the last 90 days. The files stay one shared pool, so a song two people want is stored once; this only changes what they're shown, in the web player, the Subsonic apps and their mixes. Their set is rebuilt every few hours, and a song that stops counting stays two weeks before it leaves. \`GET /api/profiles/<id>/personal-library?ids=1\` lists their songs and files, for tools that build per-person libraries elsewhere
 - **Chat & Arcade**
 - **Their own automations**: playlist pulls, scans of their own watchlist, listening imports and notes to themselves. System jobs stay with admins. Their automations only run on their own events: their downloads finishing or failing, their wishlist and watchlist finds, their playlists syncing, their requests being approved, declined or arriving, their issues getting an answer. Someone else's events and install-wide ones (library scans, database updates, backups, maintenance) never reach them; an admin's automations hear everything. Their notifications only go to public internet addresses.
 
@@ -292,7 +293,7 @@ While sign-in is **OIDC only** there's no password: the invite page sends the pe
 
 **Import from Plex** lists everyone your Plex server is shared with: your Plex friends and home users who can see this server, with their Plex picture and name. Someone who already has a profile linked to their Plex account shows **In SoulSync as** that profile and can't be imported twice. When a profile only looks like them (the same name, or their Plex home user link), pick **Link to** that profile or **New profile**.
 
-Tick people one by one or **Pick everyone new**, choose the template **New profiles follow** (the one in **New people start as** unless you change it) and press **Import**. Each new profile gets their Plex name and picture and is linked to their Plex account, so **Sign in with Plex** lands on it any time, even with new Plex sign-ups turned off. Seerr clients see them as Plex users right away, before they ever sign in. Managed home users have no Plex login of their own, so they get in with a password or the profile picker instead. Sign in with Plex has to be on under **System > Security** for anyone to use it.
+Tick people one by one or **Pick everyone new**, choose the template **New profiles follow** (the one in **New people start as** unless you change it) and press **Import**. Each new profile gets their Plex name and picture and is linked to their Plex account, so **Sign in with Plex** lands on it any time, even with new Plex sign-ups turned off. Seerr clients see them as Plex users right away, before they ever sign in. When the Plex account that signs in is a Plex Home, the login screen shows everyone in the home, asks for the PIN of anyone who has one, and signs the person picked in to their own profile. A managed user never gets the home admin's rights. Sign in with Plex has to be on under **System > Security** for anyone to use it.
 
 ## Sign in with Plex or OIDC
 
@@ -478,7 +479,7 @@ Everyone can have API keys that act as their own profile, from **My Account > AP
             title: 'Requests',
             lede: 'Members ask, admins and moderators answer, and everyone watches the request arrive.',
             body: `
-Someone who **asks first** doesn't download: what they add becomes a **request**. The **Requests** page shows admins and moderators the queue, and shows members their own asks. A badge on the nav item counts what's waiting.
+Someone who **asks first** doesn't download: what they add becomes a **request**. The **Requests** page shows admins and moderators the queue, and shows members their own asks. A badge on the nav item counts what's waiting. For whoever can answer, it turns amber while asks wait, and the dashboard shows a "N requests need your attention" row with a **Review** button, gone once they're answered.
 
 ![The Requests page: status tabs for waiting, on the way, available and declined requests](profiles-requests.jpg)
 
@@ -554,7 +555,7 @@ Each switch saves right away. What's off leaves the sidebar, its dashboard card 
 
 Search, Library, Watchlist, Wishlist, Downloads and Settings are always there, on the music side and the video side.
 
-This is a preference, not access. Hidden parts keep running (scans, automations, new episodes), and a link to a hidden page still opens, with a note at the top and a **Show it** button to put it back. To stop someone from using a part at all, turn it off in their permissions (see [What each permission does](#docs/prof-permissions)). Customize only offers parts a person can use.
+This is a preference, not access. Hidden parts keep running (scans, automations, new episodes) until a side is turned off for the whole server (below), and a link to a hidden page still opens, with a note at the top and a **Show it** button to put it back. To stop someone from using a part at all, turn it off in their permissions (see [What each permission does](#docs/prof-permissions)). Customize only offers parts a person can use.
 
 ## Setting it for others
 
@@ -566,7 +567,24 @@ With **Let them change it** on, they can change what shows in **Customize**, and
 
 A profile that can only use the video side can't hide it, since it would have nothing left.
 
-Once **every** profile has Podcasts or Audiobooks hidden, an admin sees **Also pause its background jobs** under it. Paused, its scheduled checks and downloads stop. If anyone turns the part back on, they start again by themselves. **Run now** on the Automations page always works. The video side's jobs have their own switch on the video Automations page.
+## Turning a side off for the whole server
+
+SoulSync stays one app, and a side you don't use doesn't load at all. Once **every** profile has Movies & TV, Audiobooks, Podcasts or Games hidden, an admin sees **Turn it off for the whole server** under it. On, that side is off: none of its workers start, not at boot and not later. For Movies & TV that is the video download monitor, the import folder and folder watch, library repair, skip markers, preview thumbnails and chapter pictures, subtitles, video enrichment, the seerr request loop and every video automation, and no scans of a Plex or Jellyfin you connected for music. For Games it is the games download monitor and the games automations; for Audiobooks the audiobook download monitor and the ReadMeABook poller. Their code isn't even loaded: the side's pages and api answer from a small stand-in until it's turned on, and turning it on loads it right then.
+
+Nothing breaks: a link or bookmark into it (\`/video-library\`, \`/games\`, a player page) opens a short page that says it's turned off, with a **Turn it back on** button for admins, and counts on the dashboard and the apps' shelves just come back empty. Its rows leave everyone's home in the web player, the apps and Roku, its tools leave the MCP list, and player setup skips its steps. Anything that would start work on it (a scan, a grab, a setting saved) answers that the side is off. Health says so once instead of checking its folders. Turn it back on and its home rows come back where each person had them, on or off as they were, even if they rearranged home in between.
+
+Switch **Turn it off for the whole server** back off and it starts within seconds, no restart. That switch is the only way back: someone showing it again in their own picker only changes what they see, and its pages tell them it's turned off. Setup turns off what you didn't pick it for: answer music only and the video side stays still. Apps can ask which sides run at \`GET /api/sides\`.
+
+## Free up space
+
+A side that's off still keeps what it built on disk. Under it, an admin gets **Free up space**: it lists what the side takes up, with sizes, and removes the ones you tick after a confirm.
+
+- **Movies & TV**: chapter pictures and the preview thumbnails in SoulSync's own folder (thumbnails saved beside your video files stay, Jellyfin reads those too), and, only when you tick it, the video library database: the library, skip markers, video settings, wishlist and requests.
+- **Games**: the games database and downloaded box art. Your ROMs and save files stay.
+- **Audiobooks**: the audiobook database. Your book files stay.
+- **Podcasts**: nothing to free. Subscriptions live in the music database and the episodes are your files.
+
+A database is only removed after a verified backup, in your backup folder; if the backup fails nothing is removed. That backup is kept for good: the scheduled backups' rotation never removes it, and the Backups list calls it **before Free up space** with its date. Your movies, shows, books and games are never touched. To get it back, turn the side back on and rescan, or restore the backup: for Movies & TV from **Backups** on the video Tools page; for Games and Audiobooks with **Restore** under the side in this card, while it's still off (nothing of it runs, so the file swaps right away, no restart), then turn it back on.
 
 First-run setup asks what SoulSync is for and starts you off with the rest hidden. A music-only install, for example, starts without podcasts, audiobooks and the video side. Profiles that existed before see a one-time card above **Customize** until they pick something (**Keep everything** counts).
 `
@@ -719,11 +737,14 @@ The app shows up under **Paired devices**. **Unpair** it and it stops at once; s
 ## What works
 
 - Browsing by artist, album, genre and folder, album lists (newest, A to Z, by artist, by year, by genre, random, most played, recently played, starred, top rated) and search, including apps that copy the whole library to the phone.
+- **Every credited artist**: an artist who is only a guest or collab partner on a song (no album of their own) is in the artist list and search, with their picture, bio and top songs (just the songs credited to them). An artist's page lists their own albums first, then the ones they're credited on.
 - Playing and downloading for offline. When an app asks for a lower bitrate, songs are converted on the fly to **MP3** or **Opus** (pick which under **Convert to**; needs ffmpeg). Seeking works. **Songs converted at once** (4 by default) caps how many convert together; a song past that waits up to 20 seconds for its turn, then the app is told to try again. It never gets the bigger file instead, so an app on mobile data stays on mobile data sizes. An app that asks for the file as it is (or a bitrate the file already fits) always gets it straight away.
 - Cover art, lyrics (the file's own, a .lrc next to it, then LRCLib; synced lyrics stay synced), artist bios, similar songs and top songs.
 - **Starring** a song adds it to the profile's **Liked Songs**. Albums and artists can be starred and rated too. Starring a song the profile doesn't have adds it to the wishlist for a profile that may download, or makes a request for one that may only ask.
 - **Playlists**: the profile's own playlists can be made and edited in the app. Mirrored playlists and the Daily Mixes show up too, read-only. Syncing the Daily Mixes to your media server as well? Turn off **Show Daily Mixes as playlists** under **Set up a music app** so they don't show twice. A mix the profile keeps as a playlist of the same name only shows once.
-- **Plays** are recorded in SoulSync for that profile, the same as the web player: they feed Listening stats and mixes, and are scrobbled when the profile scrobbles. A **private session** keeps them out. What is playing now goes to Last.fm and ListenBrainz too.
+- **Plays** are recorded in SoulSync for that profile, the same as the web player: they feed Listening stats and mixes, and are scrobbled when the profile scrobbles. A **private session** keeps them out. What is playing now goes to Last.fm and ListenBrainz too. A finished listen of a song you don't own yet (played from search) counts the same way.
+- **Show missing album tracks** (under **Show unowned songs and stream on the fly**): an album's tracks you don't have show in it too, in their place, and play on the fly. A song you already have as a single or on another release stays out, so nothing streams that's already on disk. Starring or replaying one gets it for that album (an admin's star wants that exact track, like its heart on the album page).
+- **Show artists and albums you don't have** (also under on the fly, off by default): search lists artists and albums from Deezer after yours, an artist you don't have opens with their releases, top songs and picture, an album you don't have plays on the fly (a song you own plays from your copy), and your own artists' pages list the releases you don't have too. Opening one never downloads anything or touches your library or Watchlist. Starring one makes it a favourite, nothing more.
 - The play queue is kept per app, so you can pick up where you left off.
 
 Each app only ever sees its own profile: that profile's library (its own library when it keeps one), its playlists, stars, ratings, queue and plays. A profile that hides explicit music doesn't see it in the app either. An app can only play: never settings, downloads, people or anything for admins.

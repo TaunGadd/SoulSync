@@ -42,6 +42,7 @@ import type {
 } from './-player.types';
 
 import { decodeCatalog, type CatalogWire } from './-lib/catalog';
+import { albumName } from './-lib/music';
 import { setGuideClock } from './-lib/schedule';
 
 const MINUTE = 60_000;
@@ -71,9 +72,12 @@ export const continueQuery = (itemTypes: string[] = []) =>
   });
 
 export async function removeProgress(itemType: string, itemId: string): Promise<void> {
-  await apiClient.delete('player/progress', {
-    searchParams: { item_type: itemType, item_id: itemId },
-  });
+  const result = await apiClient
+    .delete('player/progress', {
+      searchParams: { item_type: itemType, item_id: itemId, dismiss: '1' },
+    })
+    .json<{ removed: boolean }>();
+  if (!result.removed) throw new Error("Couldn't remove it from the row");
 }
 
 export async function finishProgress(
@@ -197,7 +201,11 @@ export const albumsQuery = (opts: {
             ...(opts.label ? { label: opts.label } : {}),
           },
         })
-        .json<{ albums?: LibAlbum[]; pagination?: Pagination }>(),
+        .json<{ albums?: LibAlbum[]; pagination?: Pagination }>()
+        .then((res) => ({
+          ...res,
+          albums: res.albums?.map((a) => ({ ...a, title: albumName(a.title) })),
+        })),
     staleTime: 2 * MINUTE,
   });
 
@@ -250,9 +258,12 @@ export const albumQuery = (id: number) =>
     // resolve=1: the server fetches the release's real tracklist in the
     // background (the manager's album page does the same), so missing songs
     // get their names; the page asks again until it lands
-    queryFn: async () =>
-      (await apiClient.get(`library/v2/albums/${id}?resolve=1`).json<{ album?: LibAlbumDetail }>())
-        .album ?? null,
+    queryFn: async () => {
+      const album = (
+        await apiClient.get(`library/v2/albums/${id}?resolve=1`).json<{ album?: LibAlbumDetail }>()
+      ).album;
+      return album ? { ...album, title: albumName(album.title) } : null;
+    },
     staleTime: 2 * MINUTE,
     refetchInterval: (query) =>
       query.state.data?.tracklist_sync?.status === 'pending' ? 2000 : false,
@@ -482,6 +493,8 @@ export interface PlayerSettings {
   show_tv_episode_count: boolean;
   show_year_on_cards: boolean;
   show_episode_badges?: boolean;
+  /** the channel and video title over youtube cards */
+  show_youtube_titles?: boolean;
   accent_color?: PlayerAccentColor;
   commercials_enabled?: boolean;
   commercials_era?: CommercialEra;
@@ -993,6 +1006,41 @@ export const topTracksQuery = (artistId: number) =>
     staleTime: 5 * MINUTE,
   });
 
+export interface AlbumMorePlaylist {
+  id: number;
+  name: string;
+  image_url?: string | null;
+  track_count: number;
+  matched_tracks: number;
+}
+
+export interface AlbumMoreSimilar {
+  id: number;
+  title: string;
+  artist_name: string;
+  year?: number | null;
+  image_url?: string | null;
+  remote_image_url?: string | null;
+  score?: number | null;
+  reason?: 'sonic' | 'genre';
+}
+
+export interface AlbumMore {
+  album_id: number;
+  featured_on: AlbumMorePlaylist[];
+  similar_albums: AlbumMoreSimilar[];
+}
+
+export const albumMoreQuery = (albumId: number) =>
+  queryOptions({
+    queryKey: ['player', 'music', 'album-more', albumId],
+    queryFn: async () =>
+      apiClient
+        .get(`player/music/album/${albumId}/more`, { searchParams: { limit: 12 } })
+        .json<AlbumMore>(),
+    staleTime: 5 * MINUTE,
+  });
+
 // ── the guide's made channels and this profile's lineup ───────────────
 
 export const guideChannelsQuery = () =>
@@ -1100,14 +1148,57 @@ export const reminderEdits = {
 
 // ── lyrics ─────────────────────────────────────────────────────────────
 
+export type LyricsSourceId =
+  | 'sidecar'
+  | 'embedded'
+  | 'lrclib'
+  | 'paxsenix'
+  | 'lyricsplus'
+  | 'betterlyrics'
+  | 'lrcred'
+  | 'netease'
+  | 'musixmatch'
+  | 'whisper';
+
 export interface Lyrics {
   success: boolean;
   synced: string | null;
+  enhanced?: string | null;
   plain: string | null;
-  /** sidecar: a .lrc beside the file; embedded: the file's tags; lrclib: lrclib.net */
-  source: 'sidecar' | 'embedded' | 'lrclib' | null;
+  sync_type?: 'word' | 'line' | 'plain' | 'none';
+  source: LyricsSourceId | null;
   error?: string;
   retryable?: boolean;
+}
+
+export interface LyricsSourcesResponse {
+  success: boolean;
+  providers: Array<{ id: string; label: string; word_sync: boolean; enabled: boolean }>;
+  order: string[];
+  enabled: Record<string, boolean>;
+  prefer_word_synced: boolean;
+  ai: {
+    enabled: boolean;
+    configured: boolean;
+    model: string;
+    target_language: string;
+  };
+}
+
+export interface LyricsTranslateLine {
+  index: number;
+  translation?: string;
+  romanisation?: string;
+}
+
+export interface LyricsTranslateResponse {
+  success: boolean;
+  lines?: LyricsTranslateLine[];
+  target_language?: string;
+  mode?: string;
+  cached?: boolean;
+  provider?: string;
+  error?: string;
 }
 
 export const lyricsQuery = (trackId: string) =>
@@ -1124,6 +1215,43 @@ export const lyricsQuery = (trackId: string) =>
     // a busy lrclib says so: try again later, not on every render
     retry: (n, e) => n < 1 && !!e,
   });
+
+export const lyricsSourcesQuery = () =>
+  queryOptions({
+    queryKey: ['player', 'lyrics', 'sources'],
+    queryFn: async (): Promise<LyricsSourcesResponse> => {
+      const res = await apiClient.get('player/lyrics/sources', {
+        throwHttpErrors: false,
+        timeout: 15_000,
+      });
+      return (await res.json()) as LyricsSourcesResponse;
+    },
+    staleTime: 60_000,
+  });
+
+export async function translateTrackLyrics(
+  trackId: string,
+  payload: { lines: string[]; mode: 'translate' | 'romanise' | 'both'; target_language?: string },
+): Promise<LyricsTranslateResponse> {
+  const res = await apiClient.post(`player/lyrics/track/${trackId}/translate`, {
+    json: payload,
+    throwHttpErrors: false,
+    timeout: 60_000,
+  });
+  return (await res.json()) as LyricsTranslateResponse;
+}
+
+export async function saveTrackLyricsOffset(
+  trackId: string,
+  payload: { offset_ms: number; synced?: string | null; enhanced?: string | null },
+): Promise<Lyrics & { offset_ms?: number }> {
+  const res = await apiClient.post(`player/lyrics/track/${trackId}/offset`, {
+    json: payload,
+    throwHttpErrors: false,
+    timeout: 20_000,
+  });
+  return (await res.json()) as Lyrics & { offset_ms?: number };
+}
 
 // ── video ──────────────────────────────────────────────────────────────
 
@@ -1478,6 +1606,19 @@ export const favoritesQuery = () =>
       (await apiClient.get('player/guide/favorites').json<{ channels?: string[] }>()).channels ??
       [],
     staleTime: 5 * MINUTE,
+  });
+
+/** home's Favorite channels row: what's on the favorites now (asked again while the guide builds) */
+export const favoritesNowQuery = () =>
+  queryOptions({
+    queryKey: ['player', 'guide-favorites-now'],
+    queryFn: () =>
+      apiClient
+        .get('player/guide/favorites/now')
+        .json<import('./-lib/favorite-channels').FavoritesNow>(),
+    staleTime: MINUTE,
+    refetchInterval: (q) => (q.state.data?.building ? 2_500 : MINUTE),
+    retry: false,
   });
 
 export async function saveFavorites(channels: string[]): Promise<string[]> {
@@ -2250,3 +2391,125 @@ export const itemInfoQuery = (type: InfoItemType, id: string) =>
     staleTime: MINUTE,
     retry: false,
   });
+
+// ── games pillar (Desktop /player) ────────────────────────────────────
+
+export interface PlayerGame {
+  id: number;
+  name: string;
+  system: string;
+  system_name: string;
+  region: string | null;
+  revision: string | null;
+  igdb_id: number | null;
+  summary: string | null;
+  genres: string[];
+  release_date: string | null;
+  year: number | null;
+  developer: string | null;
+  publisher: string | null;
+  rating: number | null;
+  age_rating: string | null;
+  max_players_offline: number | null;
+  max_players_online: number | null;
+  coop: boolean;
+  splitscreen: boolean;
+  cover_url: string | null;
+  boxart_url: string | null;
+  backdrop_url: string | null;
+  roms_owned: number;
+  roms_total: number;
+  imported_at: string | null;
+  has_sram: boolean;
+  has_instant_resume: boolean;
+  last_played_at: string | null;
+  /** this profile's time in it, from its play sessions */
+  play_seconds?: number;
+  /** a multi-disc game: how many discs (0 for one disc or a cart) */
+  disc_count?: number;
+  /** this profile's star */
+  favorite?: boolean;
+}
+
+export interface PlayerGameSystem {
+  code: string;
+  name: string;
+  owned_games: number;
+}
+
+export interface PlayerContinueGame {
+  game_id: number;
+  game_name: string;
+  system: string;
+  last_played_at: string | null;
+  has_instant_resume: boolean;
+  has_sram: boolean;
+  boxart_url: string | null;
+}
+
+export interface PlayerLiveGameSession {
+  id: string;
+  game_id: number;
+  game_name: string;
+  system_code: string;
+  system_name?: string;
+  core_id: string;
+  host_profile_id: number;
+  driver_profile_id: number;
+  state: string;
+  hls_url: string | null;
+  viewer_count: number;
+  coop_available: boolean;
+  max_players: number;
+  slots?: Record<string, { profile_id: number; client_kind: string; local: boolean }>;
+  started_at: string;
+  boxart_url: string | null;
+}
+
+export interface PlayerGamesReadiness {
+  ready: boolean;
+  missing: string[];
+  library_folder_set: boolean;
+  bios_folder_set: boolean;
+  owned_games: number;
+  systems_count: number;
+  cores_installed: number;
+  cores_total: number;
+  bios_ready_systems: number;
+  bios_missing_systems: number;
+}
+
+export interface PlayerGamesCatalog {
+  ready: boolean;
+  missing: string[];
+  profile_id: number;
+  games: PlayerGame[];
+  systems: PlayerGameSystem[];
+  /** this profile's favorite games, newest first (owned ones) */
+  favorites?: number[];
+  continue_playing: PlayerContinueGame[];
+  live_sessions: PlayerLiveGameSession[];
+  readiness: PlayerGamesReadiness;
+}
+
+export const playerGamesCatalogQuery = () =>
+  queryOptions({
+    queryKey: ['player', 'games', 'catalog'] as const,
+    queryFn: async () => apiClient.get('games/player/catalog').json<PlayerGamesCatalog>(),
+    staleTime: 30_000,
+    retry: false,
+  });
+
+/** star or unstar a game for this profile */
+export async function setGameFavorite(gameId: number, on: boolean): Promise<void> {
+  await apiClient.post(`games/favorites/${gameId}`, { json: { on } }).json();
+}
+
+/** "23 h 40 m", "45 m", "" when never played */
+export function playTimeText(seconds: number | null | undefined): string {
+  const s = Math.max(0, Math.round(seconds ?? 0));
+  if (s < 60) return '';
+  const h = Math.floor(s / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  return h ? `${h} h${m ? ` ${m} m` : ''}` : `${m} m`;
+}

@@ -27,7 +27,9 @@ logger = get_logger("video.overlays.apply")
 
 def used_fields(definition: dict):
     """The data a template actually reads: the set of bound badge fields, and
-    whether any layer uses the title logo."""
+    whether any layer uses the title logo. a field a layer's ``when`` rule
+    tests counts too, and so does each field of a row layer: a show going from
+    Airing to Returning has to re-render its banner on the next run (#2493)"""
     fields, needs_logo = set(), False
     for layer in (definition or {}).get("layers") or []:
         if not isinstance(layer, dict):
@@ -35,6 +37,12 @@ def used_fields(definition: dict):
         b = layer.get("binding")
         if b and b.get("field"):
             fields.add(b["field"])
+        w = layer.get("when")
+        if isinstance(w, dict) and w.get("field"):
+            fields.add(w["field"])
+        for f in layer.get("fields") or []:
+            if isinstance(f, str) and f:
+                fields.add(f)
         if layer.get("type") == "image" and layer.get("logo"):
             needs_logo = True
     return fields, needs_logo
@@ -112,10 +120,14 @@ class OverlayApplier:
         except Exception:
             logger.warning("overlay push failed for %s %s", kind, item_id, exc_info=True)
         pushed = bool(new_key)
-        # Remember the new poster's key so the NEXT re-apply can delete it (only when we got one
-        # back — never null out a good key on a transient push failure).
-        self.db.record_overlay_apply(kind, item_id, tid, base_sha, vsig,
-                                     plex_poster_key=(new_key if pushed else delete_key))
+        if not pushed:
+            # nothing reached the server: no ledger row, so the title isn't marked
+            # as carrying an overlay and the next run tries again (a row written
+            # here matched the next run's signature and was skipped for good).
+            # the previous row and its poster key stay as they were
+            return {"ok": False, "pushed": False, "error": "push failed"}
+        # Remember the new poster's key so the NEXT re-apply can delete it.
+        self.db.record_overlay_apply(kind, item_id, tid, base_sha, vsig, plex_poster_key=new_key)
         return {"ok": True, "pushed": pushed, "bytes": len(rendered)}
 
     def remove_item(self, kind, item_id) -> dict:
@@ -134,12 +146,18 @@ class OverlayApplier:
         return {"ok": True, "restored": restored}
 
 
-def run_apply(applier: OverlayApplier, jobs, on_progress=None, *, remove=False) -> dict:
+def run_apply(applier: OverlayApplier, jobs, on_progress=None, *, remove=False, should_stop=None) -> dict:
     """Apply (or remove) a batch of jobs, reporting progress. Each job is
-    {kind, item_id, template, values, title?}. One bad item never sinks the run."""
+    {kind, item_id, template, values, title?}. One bad item never sinks the run.
+    ``should_stop`` is asked before each item: a cancelled run ends there
+    (``cancelled`` in the answer). An item that fails is in its progress
+    report as ``failure`` {kind, item_id, title, reason}."""
     total = len(jobs)
     applied = skipped = failed = 0
     for i, j in enumerate(jobs):
+        if should_stop is not None and should_stop():
+            return {"total": total, "applied": applied, "skipped": skipped, "failed": failed,
+                    "cancelled": True, "done": i}
         try:
             if remove:
                 res = applier.remove_item(j["kind"], j["item_id"])
@@ -149,13 +167,19 @@ def run_apply(applier: OverlayApplier, jobs, on_progress=None, *, remove=False) 
         except Exception as e:
             logger.exception("overlay batch item failed: %s", j.get("item_id"))
             res = {"ok": False, "error": str(e)}
+        failure = None
         if not res.get("ok"):
             failed += 1
+            failure = {"kind": j.get("kind"), "item_id": j.get("item_id"), "title": j.get("title"),
+                       "reason": str(res.get("error") or res.get("reason") or "failed")}
         elif res.get("skipped"):
             skipped += 1
         else:
             applied += 1
         if on_progress:
-            on_progress({"done": i + 1, "total": total, "applied": applied,
-                         "skipped": skipped, "failed": failed, "title": j.get("title")})
+            report = {"done": i + 1, "total": total, "applied": applied,
+                      "skipped": skipped, "failed": failed, "title": j.get("title")}
+            if failure:
+                report["failure"] = failure
+            on_progress(report)
     return {"total": total, "applied": applied, "skipped": skipped, "failed": failed}

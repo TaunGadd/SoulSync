@@ -97,6 +97,26 @@ def _mark_wanted_episodes(db, data) -> None:
 
 
 def register_routes(bp):
+    # ── how this profile likes its movie and show pages (#2498) ──────────────
+    @bp.route("/detail-layout", methods=["GET"])
+    def video_detail_layout():
+        from . import get_video_db
+        from core.profile_context import get_current_profile_id
+        from core.video import detail_layout
+        return jsonify({"success": True,
+                        "layout": detail_layout.load(get_video_db(), get_current_profile_id())})
+
+    @bp.route("/detail-layout", methods=["PUT"])
+    def video_detail_layout_save():
+        from . import get_video_db
+        from core.profile_context import get_current_profile_id
+        from core.video import detail_layout
+        body = request.get_json(silent=True)
+        if not isinstance(body, dict):
+            return jsonify({"success": False, "error": "JSON body must be an object"}), 400
+        return jsonify({"success": True,
+                        "layout": detail_layout.save(get_video_db(), get_current_profile_id(), body)})
+
     @bp.route("/detail/tmdb/show/<int:tmdb_id>/series-type", methods=["GET"])
     def video_tmdb_show_series_type(tmdb_id):
         """The folder-routing type of a show, for the show page's Type chip and
@@ -315,6 +335,17 @@ def register_routes(bp):
                               watcher=watcher.rows, member_token=watcher.token)
         if not res.get("ok"):
             return jsonify({"error": res.get("error", "not found")}), 404
+        # and the player's own place, as /api/player/watched does: a toggle
+        # here left an in-progress player row resuming a "watched" film, and
+        # a finished one keeping an "unwatched" episode checked
+        try:
+            from api.player import _is_guest, _profile, player_db
+            from core.player.watched import reset_places
+            pid = _profile()
+            if pid is not None and not _is_guest(pid):
+                reset_places(player_db(), pid, kind, item_id, watched, video_db=get_video_db())
+        except Exception:  # noqa: BLE001 - the toggle itself went through
+            logger.debug("player places not reset for %s %s", kind, item_id, exc_info=True)
         return jsonify(res)
 
     @bp.route("/detail/<kind>/<int:item_id>/history", methods=["GET"])

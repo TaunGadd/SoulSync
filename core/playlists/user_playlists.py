@@ -103,6 +103,16 @@ def is_user_playlist(playlist: Optional[Dict[str, Any]]) -> bool:
     return bool(playlist) and playlist.get('source') == USER_PLAYLIST_SOURCE
 
 
+def is_curated_mirror(playlist: Optional[Dict[str, Any]]) -> bool:
+    """a mirror you arrange yourself (#2506, core/playlists/curated)"""
+    return bool(playlist) and not is_user_playlist(playlist) and bool(playlist.get('curated'))
+
+
+def is_editable(playlist: Optional[Dict[str, Any]]) -> bool:
+    """can its songs be edited here: your own playlist, or a curated mirror"""
+    return is_user_playlist(playlist) or is_curated_mirror(playlist)
+
+
 def is_liked_playlist(playlist: Optional[Dict[str, Any]]) -> bool:
     return is_user_playlist(playlist) and playlist.get('source_playlist_id') == LIKED_SOURCE_ID
 
@@ -142,6 +152,16 @@ def clean_track(raw: Any) -> Optional[Dict[str, Any]]:
     origin = clean_origin(raw.get('source'), raw.get('source_id'))
     if origin:
         track['extra_data'] = {'origin': origin}
+    # every artist of a collab, when the page knows them: 'artist_name' is
+    # the joined display string, and a song liked in a music app came back
+    # from Liked Songs as one artist 'A, B, C' (#2753)
+    names: List[str] = []
+    for a in raw.get('artists') if isinstance(raw.get('artists'), list) else ():
+        name = ' '.join(str((a.get('name') if isinstance(a, dict) else a) or '').split())
+        if name and name not in names:
+            names.append(name)
+    if len(names) > 1:
+        track['extra_data'] = dict(track.get('extra_data') or {}, artists=names)
     # a song picked from the library (a music app) names its library track,
     # so it never has to be found again by name
     lib2_id = raw.get('lib2_track_id')
@@ -181,6 +201,35 @@ def track_key(track: Dict[str, Any]) -> Tuple[str, str]:
     return (artist_key, title_key)
 
 
+def _origin_of(track: Dict[str, Any]) -> Optional[Tuple[str, str]]:
+    extra = track.get('extra_data')
+    if isinstance(extra, str):
+        try:
+            extra = json.loads(extra)
+        except (json.JSONDecodeError, TypeError):
+            extra = None
+    origin = extra.get('origin') if isinstance(extra, dict) else None
+    if isinstance(origin, dict) and origin.get('source') and origin.get('id'):
+        return (str(origin['source']), str(origin['id']))
+    return None
+
+
+def _names_of(track: Dict[str, Any]) -> Tuple[str, str, str]:
+    return tuple(' '.join(str(track.get(k) or '').split()).casefold()
+                 for k in ('track_name', 'artist_name', 'album_name'))
+
+
+def _same_song(track: Dict[str, Any], row: Dict[str, Any]) -> bool:
+    """exactly this song, not one LIKELY the same (track_key): by the id it
+    came with when both have one, else by its exact title, artist and album.
+    a heart on a song you don't own isn't "Song (Remastered)" you liked
+    before (#2753)"""
+    mine, theirs = _origin_of(track), _origin_of(row)
+    if mine and theirs:
+        return mine == theirs
+    return _names_of(track) == _names_of(row)
+
+
 def _stored_tracks(db: Any, playlist_id: int) -> List[Dict[str, Any]]:
     """the current rows in mirror_playlist's input shape, discovery data kept."""
     out = []
@@ -204,6 +253,8 @@ def _stored_tracks(db: Any, playlist_id: int) -> List[Dict[str, Any]]:
             'added_at': row.get('added_at'),
             # and who put it there, for a shared playlist's faces
             'added_by_profile_id': row.get('added_by_profile_id'),
+            # a curated mirror's row: from the source, yours, or kept (#2506)
+            'origin': row.get('origin'),
         })
     return out
 
@@ -216,17 +267,25 @@ def _write(
     image_url: Optional[str] = None,
     description: Optional[str] = None,
 ) -> None:
+    if not is_curated_mirror(playlist):
+        # only a curated mirror keeps where its rows came from (#2506): a copy
+        # into your own playlist (Copy to My Playlists, Duplicate) starts plain
+        tracks = [{k: v for k, v in t.items() if k != 'origin'} for t in tracks]
     # the mirror upsert keeps the row's image_url / description when these are
     # not passed, so a cover or description set on the playlist survives every
     # add, remove and reorder. duplicate_playlist passes them for the new row.
     saved = db.mirror_playlist(
-        source=USER_PLAYLIST_SOURCE,
+        # a curated mirror stays its source's mirror (#2506)
+        source=playlist.get('source') or USER_PLAYLIST_SOURCE,
         source_playlist_id=playlist['source_playlist_id'],
         name=playlist['name'],
         tracks=tracks,
         profile_id=int(playlist.get('profile_id') or 1),
         image_url=image_url,
         description=description,
+        # the upsert takes owner as given: a curated mirror keeps its source's
+        owner=playlist.get('owner'),
+        edit=True,
     )
     if saved is None:
         raise RuntimeError('could not save the playlist')
@@ -329,17 +388,24 @@ def add_tracks(
     allow_duplicates: bool = False,
     prepend: bool = False,
     actor: Optional[int] = None,
+    at: Optional[int] = None,
+    exact: bool = False,
 ) -> Dict[str, Any]:
     """append tracks. a song already in the playlist is skipped and reported
     unless allow_duplicates, so the ui can ask "add anyway?". prepend puts
-    them at the top instead (Liked Songs: newest first). actor is the
+    them at the top instead (Liked Songs: newest first). ``at`` puts them in
+    before that 1-based position (past the end appends). actor is the
     profile adding them: each row remembers it, and a shared playlist's
-    activity says so."""
+    activity says so. on a curated mirror the rows are yours (#2506): they
+    stay where you put them through every refresh."""
     incoming = [t for t in (clean_track(r) for r in raw_tracks or []) if t]
     by = _actor_id(actor)
     if by is not None:
         for track in incoming:
             track['added_by_profile_id'] = by
+    if is_curated_mirror(playlist):
+        for track in incoming:
+            track['origin'] = 'manual'
     if not incoming:
         raise UserPlaylistError('No track to add')
     with _edit_lock:
@@ -350,13 +416,26 @@ def add_tracks(
         duplicates: List[Dict[str, Any]] = []
         for track in incoming:
             key = track_key(track)
-            if key in have and not allow_duplicates:
+            if exact:
+                # exact: the same song, not a likely one (_same_song)
+                same = next((t for t in current + added if _same_song(track, t)), None)
+                if same is not None and not allow_duplicates:
+                    duplicates.append({'track': track, 'existing': same})
+                    continue
+            elif key in have and not allow_duplicates:
                 duplicates.append({'track': track, 'existing': have[key]})
                 continue
             have.setdefault(key, track)
             added.append(track)
         if added:
-            _write(db, playlist, added + current if prepend else current + added)
+            if prepend:
+                tracks = added + current
+            elif at is not None:
+                cut = max(0, min(len(current), int(at) - 1))
+                tracks = current[:cut] + added + current[cut:]
+            else:
+                tracks = current + added
+            _write(db, playlist, tracks)
     if added and by is not None:
         _log(db, playlist, by, 'added', len(added))
     return {
@@ -435,7 +514,10 @@ def remove_track(db: Any, playlist: Dict[str, Any], position: int, *, actor: Opt
         current = _stored_tracks(db, playlist['id'])
         if not 1 <= int(position) <= len(current):
             raise UserPlaylistError('That track is not in the playlist')
-        del current[int(position) - 1]
+        gone = current.pop(int(position) - 1)
+        if is_curated_mirror(playlist) and (gone.get('origin') or 'source') != 'manual':
+            # a source song you took out stays out, refresh after refresh
+            db.hide_curated_source_track(playlist['id'], gone.get('source_track_id'))
         _write(db, playlist, current)
     if _actor_id(actor) is not None:
         _log(db, playlist, _actor_id(actor), 'removed', 1)
@@ -460,15 +542,20 @@ def reorder_tracks(db: Any, playlist: Dict[str, Any], order: Iterable[Any], *,
 
 
 def remove_matching(db: Any, playlist: Dict[str, Any], raw_tracks: Iterable[Any], *,
-                    actor: Optional[int] = None) -> Dict[str, Any]:
+                    actor: Optional[int] = None, exact: bool = False) -> Dict[str, Any]:
     """drop every row that is LIKELY one of these songs (track_key), for the
-    picker's untick and for unliking. returns how many went."""
-    keys = {track_key(t) for t in (clean_track(r) for r in raw_tracks or []) if t}
+    picker's untick and for unliking; ``exact``: only rows that are exactly
+    one of them (_same_song). returns how many went."""
+    tracks = [t for t in (clean_track(r) for r in raw_tracks or []) if t]
+    keys = {track_key(t) for t in tracks}
     if not keys:
         raise UserPlaylistError('No track to remove')
     with _edit_lock:
         current = _stored_tracks(db, playlist['id'])
-        kept = [t for t in current if track_key(t) not in keys]
+        if exact:
+            kept = [t for t in current if not any(_same_song(x, t) for x in tracks)]
+        else:
+            kept = [t for t in current if track_key(t) not in keys]
         removed = len(current) - len(kept)
         if removed:
             _write(db, playlist, kept)
@@ -513,18 +600,19 @@ def liked_playlist(db: Any, profile_id: int, *, create: bool = False) -> Optiona
     return db.get_mirrored_playlist(playlist_id, profile_id=int(profile_id))
 
 
-def like(db: Any, profile_id: int, raw_tracks: Iterable[Any]) -> Dict[str, Any]:
-    """heart these songs. one already liked stays where it is."""
+def like(db: Any, profile_id: int, raw_tracks: Iterable[Any], *, exact: bool = False) -> Dict[str, Any]:
+    """heart these songs. one already liked stays where it is. ``exact``:
+    already liked means this very song (_same_song), not a likely one"""
     playlist = liked_playlist(db, profile_id, create=True)
-    result = add_tracks(db, playlist, raw_tracks, prepend=True, actor=profile_id)
+    result = add_tracks(db, playlist, raw_tracks, prepend=True, actor=profile_id, exact=exact)
     return {'id': int(playlist['id']), 'added': result['added'], 'track_count': result['track_count']}
 
 
-def unlike(db: Any, profile_id: int, raw_tracks: Iterable[Any]) -> Dict[str, Any]:
+def unlike(db: Any, profile_id: int, raw_tracks: Iterable[Any], *, exact: bool = False) -> Dict[str, Any]:
     playlist = liked_playlist(db, profile_id)
     if not playlist:
         return {'id': None, 'removed': 0, 'track_count': 0}
-    result = remove_matching(db, playlist, raw_tracks)
+    result = remove_matching(db, playlist, raw_tracks, exact=exact)
     return {'id': int(playlist['id']), **result}
 
 
@@ -558,11 +646,18 @@ def copy_mirror(db: Any, mirror: Dict[str, Any], profile_id: int, name: Any = No
 
 
 def cover_dir(base_dir: Optional[str] = None, *, mkdir: bool = True) -> str:
-    """where uploaded playlist covers live. the env var is the docker escape
-    hatch; base_dir is soulsync's data dir in production."""
+    """where uploaded playlist covers live: the data folder's
+    playlist_covers (core/data_dir.py), or the env var. callers pass the app
+    folder as base_dir, which is where they used to be (storage/), and is
+    replaced by an update on a native install; any other base_dir keeps the
+    old storage/ layout under it (tests)."""
     d = os.environ.get("SOULSYNC_PLAYLIST_COVER_DIR")
     if not d:
-        d = os.path.join(str(base_dir) if base_dir else ".", "storage", "playlist_covers")
+        from core.data_dir import APP_ROOT, _norm, playlist_cover_dir
+        if not base_dir or _norm(base_dir) == _norm(APP_ROOT):
+            d = playlist_cover_dir()
+        else:
+            d = os.path.join(str(base_dir), "storage", "playlist_covers")
     if mkdir:
         os.makedirs(d, exist_ok=True)
     return d

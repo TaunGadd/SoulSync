@@ -7,7 +7,7 @@ import math
 import re
 import threading
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from typing import Any, Dict, Optional
+from typing import Any, Callable, Dict, Optional
 
 from utils.logging_config import get_logger
 
@@ -78,7 +78,14 @@ def _same_snapshot(stored_json: Any, snapshot: Dict[str, Any]) -> bool:
     except (TypeError, ValueError):
         return False
     # through json both ways: tuples, int keys and the like compare as stored
-    return same_validation(stored, json.loads(json.dumps(snapshot, sort_keys=True)))
+    fresh = json.loads(json.dumps(snapshot, sort_keys=True))
+    # which job read the file last is not what the file says: a retag over a
+    # library cached by the precache rewrote ~98% of its rows (and took the
+    # write lock for each) with nothing changed but this name
+    for value in (stored, fresh):
+        if isinstance(value, dict) and isinstance(value.get('_validation'), dict):
+            value['_validation'] = {k: v for k, v in value['_validation'].items() if k != 'source'}
+    return same_validation(stored, fresh)
 
 
 def _same_list(stored_json: Any, value: Any) -> bool:
@@ -116,6 +123,9 @@ def persist_tag_cache_changed(conn, file_id: int, file_tags: Dict[str, Any], con
     config_manager = config_manager or get_config_manager()
     # before the first write: built later it would run with the lock held
     warm_finding_links(conn)
+    # first, so the check below reads the healed title (#2549)
+    from core.library2.title_heals import heal_version_title
+    healed = heal_version_title(conn, int(file_id), file_tags.get("title"))
     validation = validate_tags(conn, file_id, file_tags, config_manager)
     validation['source'] = source
     file_tags['_validation'] = validation
@@ -123,7 +133,7 @@ def persist_tag_cache_changed(conn, file_id: int, file_tags: Dict[str, Any], con
     missing = [tag for tag in EXPECTED_TAGS if not _present(snapshot.get(tag))
                and (tag != 'cover' or config_manager.get('metadata_enhancement.embed_album_art', True))]
     gaps = list(dict.fromkeys(missing + [k for k, v in validation['checks'].items() if v in ('missing', 'mismatch')]))
-    changed = False
+    changed = healed
     if stored is None or not (_same_snapshot(stored[0], snapshot) and _same_list(stored[1], missing)
                               and _same_list(stored[2], gaps)):
         conn.execute(
@@ -143,7 +153,7 @@ def persist_tag_cache_changed(conn, file_id: int, file_tags: Dict[str, Any], con
     from core.library2.compilation_credits import heal_compilation_credit
     changed |= bool(heal_compilation_credit(conn, int(file_id), file_tags))
     before = getattr(conn, "total_changes", None)
-    persist_validation(conn, file_id, validation)
+    persist_validation(conn, file_id, validation, config_manager)
     changed |= before is None or conn.total_changes != before
     changed |= adopt_file_bpm(conn, int(file_id), file_tags.get("bpm"))
     changed |= adopt_file_isrc(conn, int(file_id), file_tags.get("isrc"))
@@ -352,7 +362,8 @@ def _precache_max_workers(config_manager, default: int = 3) -> int:
         return default
 
 
-def precache_tag_cache(database, config_manager, *, progress=None) -> Dict[str, int]:
+def precache_tag_cache(database, config_manager, *, progress=None,
+                       wait: Optional[Callable[[], Any]] = None) -> Dict[str, int]:
     """Populate ``tags_json`` (has_replaygain/has_lyrics/etc.) for files the
     importer just seeded but never read.
 
@@ -366,6 +377,9 @@ def precache_tag_cache(database, config_manager, *, progress=None) -> Dict[str, 
     thousands of tracks doesn't block import on a serial file-by-file loop.
     Only never-scanned files (``tags_json`` still at its default) are
     touched, so re-running after a real scan is a no-op.
+
+    ``wait`` (the background preparation's governor gate) runs before each
+    file, before its connection opens: a pause never holds a transaction.
     """
     from core.library2.paths import resolve_lib2_path
 
@@ -393,6 +407,8 @@ def precache_tag_cache(database, config_manager, *, progress=None) -> Dict[str, 
         progress("tags", 0, total)
 
     def _read_one(file_id: int, raw_path: str) -> bool:
+        if wait is not None:
+            wait()
         path = resolve_lib2_path(raw_path)
         if not path:
             return False

@@ -4955,7 +4955,7 @@ What SoulSync does with each request:
 - With the Seerr URL set, SoulSync reads the full request from Seerr (\`GET /api/v1/request/{id}\`): who asked, the seasons asked for, and 4K. Without it, it uses what the webhook carries (the requester's name and the requested seasons).
 - Who asked is matched to a profile by their Plex account (Sign in with Plex and profiles imported from Plex are linked to it), then their Jellyfin user, then their Plex name, then a profile with their name. Nobody matched acts as \`X-Api-User\`, then the fallback profile, or is refused when unknown users are.
 - The request then follows that profile's rules, like any other: movies and TV separately, Download right away or Ask first, the rating limit, the request limit and the quality. A 4K request gets the profile's 4K quality profile, or is refused when it has none.
-- With the Seerr URL set, Seerr hears back: a request SoulSync takes right away is approved in Seerr (\`POST /api/v1/request/{id}/approve\`), one its rules refuse is declined (\`/decline\`), and one waiting on SoulSync's **Requests** page is approved or declined there when you decide. A request declined in Seerr withdraws the one still waiting in SoulSync. When the files land, Seerr's media is marked available (\`POST /api/v1/media/{id}/available\`), or partially available while seasons asked for, or the rest of the show, are still missing. 4K requests set Seerr's 4K status. Each of these is sent once.
+- With the Seerr URL set, Seerr hears back: a request SoulSync takes right away is approved in Seerr (\`POST /api/v1/request/{id}/approve\`), one its rules refuse is declined (\`/decline\`), and one waiting on SoulSync's **Requests** page is approved or declined there when you decide. A request declined in Seerr withdraws the one still waiting in SoulSync. When the files land, Seerr's media is marked available (\`POST /api/v1/media/{id}/available\`), or partially available while seasons asked for, or the rest of the show, are still missing. A movie is available once it has a file, not just a row left behind after one was deleted. 4K requests set Seerr's 4K status, once there's a 2160p file. Each of these is sent once, and every 20 minutes SoulSync sends anything an event missed. Seerr's own availability sync can mark a title unavailable again while the media server hasn't scanned a file SoulSync placed yet: for two weeks from the first time it told Seerr, SoulSync reads the request's media status back (newest first, each at most every 6 hours, remembered across restarts, stopping when Seerr doesn't answer) and says available again while it still has the file.
 
 \`POST /seerr/api/v1/request\` takes the same Seerr fields when a webhook template posts there: \`seerrRequestId\` (or \`request_id\`), \`notification_type\` and \`requestedBy\` (\`{plexId, plexUsername, username, jellyfinUserId}\`). A body without them is a plain request, as before. Both answer \`201\` with the request when something was filed, \`200\` with \`outcome\` (\`exists\`, \`refused\`) or \`duplicate\` / \`ignored\` otherwise.
 
@@ -5068,6 +5068,7 @@ Every emit below is server → client, pushed from a background thread — none 
 | \`lastfm:import-progress\` | S→C | import state | Last.fm history import progress (per profile). |
 | \`listenbrainz:import-progress\` | S→C | import state | ListenBrainz import progress (per profile). |
 | \`rate-monitor:update\` | S→C | per-service rate limits | Admins only. API rate-monitor tick. Each gauge's entry carries its \`outage\` pause, and \`outages\` lists every service's (\`GET /api/rate-monitor/outages\`, resume one with \`POST /api/rate-monitor/outages/<service>/resume\`). The Tasks view reads \`GET /api/system/tasks\`. |
+| \`jobs:changed\` | S→C | none | A job started, changed state or finished (#2769). Sent to the admins, and to the owner of a member's job. The bell and the Activity drawer read \`GET /api/jobs\` again; the event says nothing about the job itself. |
 | \`chat:room_message\` | S→C | \`{room, messages}\` | New Soulseek chat messages (last 20 decoded). |
 | \`chat:room_protocol\` | S→C | \`{room, events}\` | Soulseek chat protocol events (last 40). |
 | \`chat:unread\` | S→C | \`{pms, users, grew}\` | PM unread count changed. |
@@ -5077,6 +5078,7 @@ Every emit below is server → client, pushed from a background thread — none 
 | \`collections:sync\` | S→C | sync job state | Video collection sync progress. |
 | \`collections:cleanup\` | S→C | cleanup state | Video collection server-cleanup progress. |
 | \`collections:artwork\` | S→C | poster-gen state | Collection artwork generation progress. |
+| \`collections:server-art\` | S→C | refresh state | Collection artwork from server refresh progress. |
 
 ## Client → server
 

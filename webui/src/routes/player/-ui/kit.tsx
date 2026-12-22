@@ -61,6 +61,7 @@ export function Art({
   alt,
   className,
   eager,
+  fit,
 }: {
   src?: string | null;
   /** widths the server can make (images.ts); the browser picks by rendered size */
@@ -70,6 +71,8 @@ export function Art({
   className?: string;
   /** above the fold: fetch now, and first */
   eager?: boolean;
+  /** the picture is the wrong shape for its frame: shown whole over a blur of itself (#2819) */
+  fit?: 'contain';
 }) {
   const [state, setState] = useState<'loading' | 'ok' | 'failed'>(src ? 'loading' : 'failed');
   // library art may answer "not yet" while it's fetched: ask again a couple of times
@@ -78,12 +81,17 @@ export function Art({
     setState(src ? 'loading' : 'failed');
     setAttempt(0);
   }, [src]);
+  const shown = attempt ? retryArt(src ?? '', attempt) : src;
   return (
     <>
+      {fit && src && state === 'ok' ? (
+        <img className={s.artBlur} src={shown ?? undefined} alt="" aria-hidden="true" />
+      ) : null}
       {src && state !== 'failed' ? (
         <img
           className={className ?? s.artImg}
-          src={attempt ? retryArt(src, attempt) : src}
+          data-fit={fit}
+          src={shown ?? undefined}
           srcSet={srcSet}
           sizes={srcSet ? (sizes ?? 'auto, 220px') : undefined}
           alt=""
@@ -191,11 +199,15 @@ export function Card({
   }, [menuOpen]);
 
   const { handlers, panel } = usePreview(card.preview, card.title, card.href);
-  const settingsQ = useQuery({ ...playerSettingsQuery(), enabled: !!card.preview });
+  const settingsQ = useQuery({
+    ...playerSettingsQuery(),
+    enabled: !!card.preview || !!card.caption,
+  });
   const prefs = settingsQ.data?.settings;
   const showMovieRatings = prefs?.show_movie_ratings ?? false;
   const showTvEpisodeCount = prefs?.show_tv_episode_count ?? true;
   const showYearOnCards = prefs?.show_year_on_cards ?? true;
+  const caption = card.caption && (prefs?.show_youtube_titles ?? true) ? card.caption : null;
 
   const visibleBadge = (() => {
     if (!card.badge) return undefined;
@@ -220,7 +232,13 @@ export function Card({
   const body = (
     <>
       <div className={s.art}>
-        <Art src={card.art} srcSet={card.artSet} sizes={card.artSizes} alt={card.title} />
+        <Art
+          src={card.art}
+          srcSet={card.artSet}
+          sizes={card.artSizes}
+          alt={card.title}
+          fit={card.fit}
+        />
         {card.have ? (
           <span className={s.cardHave} title={card.have} aria-label={card.have}>
             <CheckIcon />
@@ -230,10 +248,21 @@ export function Card({
             <PlusIcon />
           </span>
         ) : null}
-        {visibleBadge ? <span className={s.cardBadge}>{visibleBadge}</span> : null}
+        {visibleBadge ? (
+          // with a caption along the bottom, the badge moves to the top corner
+          <span className={s.cardBadge} data-top={caption ? true : undefined}>
+            {visibleBadge}
+          </span>
+        ) : null}
         {card.chip ? (
           <span className={s.cardChip} title={`Also in ${card.chip}`}>
             {card.chip}
+          </span>
+        ) : null}
+        {caption ? (
+          <span className={s.cardCaption} data-progress={card.progress !== undefined || undefined}>
+            <span className={s.cardCaptionShow}>{caption.show}</span>
+            <span className={s.cardCaptionTitle}>{caption.title}</span>
           </span>
         ) : null}
         {card.progress !== undefined ? (

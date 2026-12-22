@@ -209,6 +209,26 @@ function answer(url: string, method: string): unknown {
   if (path === '/api/video/manager/files')
     return page([file(), file({ id: 12, filename: 'a.mkv' })]);
   if (path === '/api/video/manager/ids') return { success: true, ids: [1, 2], truncated: false };
+  if (path === '/api/video/files/rename-preview')
+    return {
+      success: true,
+      files: 1,
+      to_rename: 1,
+      already_named: 0,
+      unreachable: 0,
+      changes: [
+        {
+          file_id: 11,
+          current: '/movies/1080p/M (2000)/m.mkv',
+          expected: '/movies/M (2000)/M (2000).mkv',
+          current_rel: '1080p/M (2000)/m.mkv',
+          expected_rel: 'M (2000)/M (2000).mkv',
+          change: 'both',
+        },
+      ],
+      more: 0,
+      library: { id: 5, name: 'Stand-Up Comedy', inherited: true, template: '$title ($year)' },
+    };
   if (path === '/api/video/manager/rename-preview')
     return {
       success: true,
@@ -535,6 +555,27 @@ describe('the views', () => {
     await waitFor(() => expect(lastCall('manager/titles')?.url).toContain('sort=size&dir=asc'));
   });
 
+  it('#2469: the poster grid sorts too, newest first, and flips with the arrow', async () => {
+    await mount();
+    fireEvent.change(screen.getByRole('combobox', { name: 'Sort' }), {
+      target: { value: 'added' },
+    });
+    await waitFor(() => expect(lastCall('manager/titles')?.url).toContain('sort=added&dir=desc'));
+    fireEvent.click(screen.getByRole('button', { name: /^Descending/ }));
+    await waitFor(() => expect(lastCall('manager/titles')?.url).toContain('sort=added&dir=asc'));
+  });
+
+  it('#2469: movies and tv each keep their own order, across a reload', async () => {
+    await mount();
+    fireEvent.change(screen.getByRole('combobox', { name: 'Sort' }), { target: { value: 'size' } });
+    await waitFor(() => expect(lastCall('manager/titles')?.url).toContain('sort=size&dir=desc'));
+    expect(JSON.parse(window.localStorage.getItem('vmgr:sort') ?? '{}')).toEqual({
+      'movies:posters': { by: 'size', dir: 'desc' },
+    });
+    // a show-only order is offered on the tv side, not the movie one
+    expect(screen.queryByRole('option', { name: 'Missing episodes' })).toBeNull();
+  });
+
   it('lists the files themselves, and never shows the last view under the new one', async () => {
     await mount();
     fireEvent.click(screen.getByRole('button', { name: 'Files' }));
@@ -724,7 +765,7 @@ describe('acting on a selection', () => {
     expect(screen.queryByText(/^Select all/)).toBeNull();
   });
 
-  it('in the files view the bar acts on files, and a delete asks first', async () => {
+  it('in the files view the bar acts on files, and a delete or a rename asks first', async () => {
     await mount();
     fireEvent.click(screen.getByRole('button', { name: 'Files' }));
     await screen.findByText('m.mkv');
@@ -734,6 +775,13 @@ describe('acting on a selection', () => {
     await waitFor(() => expect(window.showConfirmDialog).toHaveBeenCalled());
     expect(called('/api/video/files/bulk')).toHaveLength(0);
     fireEvent.click(screen.getByRole('button', { name: 'Rename to template' }));
+    // the rename shows what changes first (#2660): paths under the library,
+    // what part changes, and the library's template
+    expect(await screen.findByText('1080p/M (2000)/m.mkv')).toBeTruthy();
+    expect(screen.getByText('Folder and file name')).toBeTruthy();
+    expect(screen.getByText('$title ($year)')).toBeTruthy();
+    expect(called('/api/video/files/bulk')).toHaveLength(0);
+    fireEvent.click(screen.getByRole('button', { name: 'Rename 1 file' }));
     await waitFor(() =>
       expect(lastCall('/api/video/files/bulk')?.body).toEqual({
         action: 'rename',
@@ -971,5 +1019,88 @@ describe('the words', () => {
     expect(changedFields(before, { ...before, year: ' ', title: 'Alien ' }, 'movie')).toEqual({
       year: null,
     });
+  });
+});
+
+describe('#2492: the quality badge on posters', () => {
+  const grid = (badge?: 'always' | 'overlay' | 'never') =>
+    render(
+      <PosterGrid
+        rows={[
+          title({ id: 1, resolution: '1080p', overlay: true }),
+          title({ id: 2, title: 'Brazil', resolution: '4K', overlay: false }),
+        ]}
+        side="movies"
+        selected={new Set()}
+        selecting={false}
+        loading={false}
+        onToggle={() => {}}
+        onEdit={() => {}}
+        badge={badge}
+      />,
+    );
+  const badges = () =>
+    [...document.querySelectorAll('article')].map((card) =>
+      card.textContent?.includes('1080p') || card.textContent?.includes('4K') ? 'badge' : 'none',
+    );
+
+  it('#2491: a poster with an overlay asks for its new art by the overlay time', () => {
+    render(
+      <PosterGrid
+        rows={[
+          title({ id: 1, has_poster: true, overlay: true, overlay_at: '2026-12-08 03:00:00' }),
+        ]}
+        side="movies"
+        selected={new Set()}
+        selecting={false}
+        loading={false}
+        onToggle={() => {}}
+        onEdit={() => {}}
+      />,
+    );
+    const img = document.querySelector('article img') as HTMLImageElement;
+    expect(img.getAttribute('src')).toContain('&v=2026-12-08%2003%3A00%3A00');
+  });
+
+  it('shows on every poster by default', () => {
+    grid();
+    expect(badges()).toEqual(['badge', 'badge']);
+  });
+
+  it('leaves a poster with an overlay alone, or every poster', () => {
+    const first = grid('overlay');
+    expect(badges()).toEqual(['none', 'badge']);
+    first.unmount();
+    grid('never');
+    expect(badges()).toEqual(['none', 'none']);
+  });
+});
+
+describe('one library at a time (#2655)', () => {
+  it('each library is its own view, kept as it was left', async () => {
+    const before = FACETS.libraries;
+    FACETS.libraries = [
+      { id: 1, name: 'Movies', count: 2 },
+      { id: 5, name: 'Stand-Up', count: 1 },
+    ];
+    try {
+      await mount();
+      const pills = screen.getByRole('tablist', { name: 'Which library' });
+      fireEvent.click(within(pills).getByRole('tab', { name: /Stand-Up/ }));
+      await waitFor(() => expect(lastCall('manager/titles')?.url).toContain('video_library=5'));
+      expect(await screen.findByText(/^Stand-Up: /)).toBeTruthy();
+      fireEvent.change(screen.getByPlaceholderText('Search movies'), { target: { value: 'kill' } });
+      await waitFor(() => expect(lastCall('manager/titles')?.url).toContain('search=kill'));
+      // all movies opens as it was: no library, no search
+      fireEvent.click(within(pills).getByRole('tab', { name: /All movies/ }));
+      await waitFor(() => expect(lastCall('manager/titles')?.url).not.toContain('video_library'));
+      expect(lastCall('manager/titles')?.url).not.toContain('search=');
+      // and Stand-Up comes back with its search
+      fireEvent.click(within(pills).getByRole('tab', { name: /Stand-Up/ }));
+      await waitFor(() => expect(lastCall('manager/titles')?.url).toContain('search=kill'));
+      expect(lastCall('manager/titles')?.url).toContain('video_library=5');
+    } finally {
+      FACETS.libraries = before;
+    }
   });
 });

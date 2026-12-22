@@ -1,27 +1,19 @@
-**SoulSync 3.7.2 is out** :musical_note:
+**SoulSync 3.7.4 is out** :musical_note:
 
-**Light mode and themes.** Light, dim, dark, OLED and twelve more (Nord, Catppuccin, Synthwave, Game Boy...) everywhere, per profile. Dark stays the default.
+**Games.** A third side: a library of No-Intro and Redump verified ROMs with search, downloads, wishlist and requests. Games stream from your server to a browser or TV with a controller, co-op, handoff, Instant Resume and spectating. PS3, Xbox and Xbox 360 are experimental on Vulkan (#2807), with updates and DLC (#2812). Downloads stop when they should: tries per wish, no repeat grabs, no PC releases for consoles.
 
-**Ratings and reviews.** Half stars and reviews on anything the player plays, with spoilers blurred and a quick "how was it?" at the credits.
+**Soul City.** A screensaver for the player and TV apps that follows the seasons and holidays.
 
-**The player.** Resume or Start over, Auto quality, scrubber previews, richer person pages, collections on Home and in the Guide, and ALAC, AIFF, WAV and WMA in the browser.
+**The player.** Hero previews on the TV home, watched states at every level, quality badges, HEVC up to 4K, a picture made for each card's shape (#2819) and a fast start on big libraries (#2816).
 
-**Smart background work.** Analysis, loudness and thumbnails run when the server is quiet.
+**Live TV.** The guide is built on the server for every app, with logos, marks, filters and a favorite channels row.
 
-**Discover, Charts and News.** Your country's charts, news for your artists, concerts near you and a release calendar.
+**Lighter and clearer.** A side you don't use doesn't load (#2783), one Activity view (#2769), chat in React, and translations. Thanks @fenihx (#2386).
 
-**Remote access behind CGNAT.** Guided Tailscale and Cloudflare Tunnel setup.
+**Library.** A personal library per profile (#2652), play the best copy (#2679), files renamed outside SoulSync found again, removed music folders written off safely (#2827) and a wishlist page that loads (#2649).
 
-**Backups, Tasks and Security.** One-file backups, every worker in one list, confirm it's you and per-profile API keys.
+**Native installs.** All your data now lives next to DATABASE_PATH, moved safely on start. Back up /opt/soulsync/database before updating from 3.7.3 or older.
 
-**Downloads and requests.** Clients and folders per library (#2415), per-source pacing (#2414), a fuller Requests page (#2416) and Use a file I have.
-
-**Music.** Sonic Adventure and radio from any song, Whisper lyrics that can hear just the singer, and tags written where every player reads them.
-
-**One writer for your files.** Repair jobs fix the library and Re-tag writes the files (#2449, thanks @nick2000713).
-
-**Player app 0.7.6.** Radio, Sonic Adventure, an equalizer, smart filters and chapters.
-
-**Fixes.** #2387 to #2453: EPs keep their album (#2451, thanks @mvanhorn), season packs import (#2450), Update yt-dlp on uv installs (#2452), torrent clients with no saved type (#2453), player episode wishes with posters, a Top 10 weighed by votes, app playlist covers, whole Tidal albums (#2443), the lossless check (#2444) and Docker pairing ports. Thanks @fuzzcrash, @Beehtrix and @SeadogsBooty.
+**Fixes.** #2632 to #2830. Thanks @rogerr90, @nick2000713, @DCFrost, @FlorisWarmenhoven, @kytmanov, @KumarPriyam123, @alex00010, @musaaak, @fuzzcrash and @inanitynoupcase for PRs, and everyone who reported.
 
 Full notes on GitHub.

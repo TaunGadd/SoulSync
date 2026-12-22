@@ -147,6 +147,61 @@
 
 .seekPlayed {
   background: var(--pl-text);
+  transition: opacity 0.25s ease;
+}
+
+/* the app's wavy timeline: while a video plays the watched part ripples,
+   one masked layer over the rail (a scrolling mask, no layout per frame).
+   pause, hover or a drag lays it flat so the exact spot reads */
+.seekWave {
+  position: absolute;
+  top: 50%;
+  left: 0;
+  height: calc(var(--u) * 0.8);
+  background: var(--pl-text);
+  opacity: 0;
+  pointer-events: none;
+  transform: translateY(-50%) scaleY(0.3);
+  transition:
+    opacity 0.25s ease,
+    transform 0.25s ease;
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 20 10' preserveAspectRatio='none'%3E%3Cpath d='M-10 5Q-5 9 0 5T10 5T20 5T30 5' fill='none' stroke='black' stroke-width='2.4'/%3E%3C/svg%3E")
+    0 50% / calc(var(--u) * 1.6) 100% repeat-x;
+  animation: seekWave 1.4s linear infinite;
+  animation-play-state: paused;
+}
+
+.seekWave[data-on='true'] {
+  opacity: 1;
+  transform: translateY(-50%) scaleY(1);
+  animation-play-state: running;
+}
+
+.seekTrack:has(.seekWave[data-on='true']) .seekPlayed {
+  opacity: 0;
+}
+
+.seekTrack:hover .seekWave,
+.seekTrack:focus-visible .seekWave {
+  opacity: 0;
+  transform: translateY(-50%) scaleY(0.3);
+}
+
+.seekTrack:hover:has(.seekWave) .seekPlayed,
+.seekTrack:focus-visible:has(.seekWave) .seekPlayed {
+  opacity: 1;
+}
+
+@keyframes seekWave {
+  to {
+    mask-position-x: calc(var(--u) * 1.6);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .seekWave {
+    animation: none;
+  }
 }
 
 .seekTrack:hover .seekPlayed,
@@ -160,6 +215,52 @@
   bottom: 0;
   width: 2px;
   background: var(--black-a60);
+}
+
+.seekRail[data-waveform='true'] {
+  height: calc(var(--u) * 1.9);
+  background: transparent;
+}
+
+.seekWaveform {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+
+.seekWaveIdle {
+  fill: var(--fg-a30);
+}
+
+.seekWavePlayed {
+  fill: var(--pl-text);
+}
+
+.seekWaveMix {
+  fill: var(--accent);
+  opacity: 0.72;
+}
+
+.seekMixZone {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  background: var(--accent);
+  opacity: 0.22;
+  pointer-events: none;
+}
+
+.seekMixPin {
+  position: absolute;
+  top: -2px;
+  bottom: -2px;
+  width: 2px;
+  border-radius: var(--radius-pill);
+  background: var(--accent);
+  transform: translateX(-50%);
+  pointer-events: none;
 }
 
 .seekKnob {
@@ -676,15 +777,19 @@ a.nowTitle:hover {
   }
 }
 
+/* a plain box, like the mini frame (#2567). as a grid its one row was auto
+   sized, so the video's height: 100% meant nothing: a 4:3 picture took its
+   height from the screen's width, ran off the bottom, and Fit / Fill / Stretch
+   (object-fit) had no box to work in. object-fit centres the picture itself */
 .fullFrame {
   position: absolute;
   inset: 0;
-  display: grid;
-  place-items: center;
+  overflow: hidden;
   background: var(--black-a90);
 }
 
 .videoEl {
+  display: block;
   width: 100%;
   height: 100%;
   object-fit: contain;
@@ -1250,14 +1355,59 @@ a.nowTitle:hover {
 }
 
 /* the video is being converted: says so quietly, what and how on hover */
-.convertBadge {
+/* the quality badges: picture, hdr, sound, how it plays. glass over any
+   picture, quiet type, colour only where it means something */
+.qualityBadges {
+  display: flex;
   flex: none;
-  padding: calc(var(--u) * 0.2) calc(var(--u) * 0.6);
-  border: 1px solid var(--line-a25);
-  border-radius: var(--radius-pill);
-  color: var(--pl-text-2);
-  font-size: calc(var(--u) * 0.75);
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: calc(var(--u) * 0.35);
+  max-width: 50%;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.qualityBadge {
+  padding: calc(var(--u) * 0.22) calc(var(--u) * 0.6);
+  border: 1px solid var(--white-a18);
+  border-radius: var(--radius-sm);
+  background: var(--black-a45);
+  backdrop-filter: blur(10px);
+  color: var(--white-a90);
+  font-size: calc(var(--u) * 0.72);
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.04em;
+  line-height: 1.2;
+  white-space: nowrap;
+  text-shadow: 0 1px 2px var(--tshadow-a50);
+}
+
+/* lifted toward white: a light theme's darker gold still reads on the glass */
+.qualityBadge[data-tone='hdr'] {
+  border-color: rgba(var(--gold-rgb), 0.55);
+  color: color-mix(in srgb, var(--gold), white 25%);
+}
+
+.qualityBadge[data-tone='atmos'] {
+  border-color: rgba(var(--accent-light-rgb), 0.55);
+  color: color-mix(in srgb, var(--accent-light), white 25%);
+}
+
+.qualityBadge[data-tone='direct'] {
+  color: var(--white-a65);
   font-weight: 600;
+}
+
+.qualityBadge[data-tone='converted'] {
+  border-color: rgba(var(--accent-light-rgb), 0.45);
+  /* the tint sits on the same dark glass: it reads over a bright sky too */
+  background:
+    linear-gradient(rgba(var(--accent-light-rgb), 0.2), rgba(var(--accent-light-rgb), 0.2)),
+    var(--black-a55);
+  color: var(--white-a90);
   cursor: help;
 }
 

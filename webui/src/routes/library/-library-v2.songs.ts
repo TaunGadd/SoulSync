@@ -10,7 +10,7 @@
  * never a second delete path.
  */
 
-import { keepPreviousData, queryOptions } from '@tanstack/react-query';
+import { infiniteQueryOptions, keepPreviousData, queryOptions } from '@tanstack/react-query';
 
 import type { UserPlaylistTrack } from '@/features/playlists/user-playlists';
 
@@ -25,6 +25,7 @@ import {
   deleteLibraryV2Files,
   fetchLibraryV2FileDeletePreview,
   LIBRARY_V2_QUERY_KEY,
+  LIST_WINDOW,
   removeLibraryV2FileRecords,
 } from './-library-v2.api';
 
@@ -60,6 +61,8 @@ export interface LibrarySong {
   copies: number;
   /** in this profile's Liked Songs */
   liked?: boolean;
+  /** unowned track currently wanted / on the wishlist */
+  wishlisted?: boolean;
 }
 
 interface SongsPagination {
@@ -95,7 +98,14 @@ export const LIBRARY_PAGE_SIZE = 75;
 export const PLAY_ALL_LIMIT = 500;
 
 function songsParams(search: LibrarySearch, limit: number, page = search.page) {
-  const params: Record<string, string | number> = { search: search.q, page, limit };
+  // the library page's lists show wishlisted and enriched tracks a search
+  // finds too; the server keeps every other caller (player, apps) owned only
+  const params: Record<string, string | number> = {
+    search: search.q,
+    page,
+    limit,
+    catalogue: '1',
+  };
   if (search.letter && search.letter !== 'all') params.letter = search.letter;
   if (search.sort) params.sort = search.sort;
   if (search.dupes) params.dupes = '1';
@@ -119,10 +129,38 @@ export function librarySongsQueryOptions(
   });
 }
 
+/** #2548: the Songs view, a page at a time as the user scrolls. the list
+ *  shown stays up while a new filter's first page loads */
+export function librarySongsListQueryOptions(profileId: number, search: LibrarySearch) {
+  const asked = songsParams({ ...search, page: 1 }, LIBRARY_PAGE_SIZE);
+  return infiniteQueryOptions({
+    queryKey: [...LIBRARY_V2_QUERY_KEY, 'songs', 'scroll', profileId, asked] as const,
+    initialPageParam: 1,
+    queryFn: ({ pageParam }) =>
+      readJson<LibrarySongsResponse>(
+        apiClient.get('library/v2/songs', {
+          searchParams: songsParams(search, LIBRARY_PAGE_SIZE, pageParam),
+        }),
+      ),
+    getNextPageParam: (last: LibrarySongsResponse) =>
+      last.pagination?.has_next ? last.pagination.page + 1 : undefined,
+    getPreviousPageParam: (first: LibrarySongsResponse) =>
+      first.pagination?.has_prev && first.pagination.page > 1
+        ? first.pagination.page - 1
+        : undefined,
+    // the last filter's list stays up while this one loads; the view shows
+    // only its first page then, never an old window under a new filter
+    placeholderData: keepPreviousData,
+    ...LIST_WINDOW,
+  });
+}
+
 /** The first PLAY_ALL_LIMIT songs of what the view shows, in its order. */
 export async function fetchSongsToPlay(search: LibrarySearch): Promise<LibrarySong[]> {
   const payload = await readJson<LibrarySongsResponse>(
-    apiClient.get('library/v2/songs', { searchParams: songsParams(search, PLAY_ALL_LIMIT, 1) }),
+    apiClient.get('library/v2/songs', {
+      searchParams: { ...songsParams(search, PLAY_ALL_LIMIT, 1), owned_only: '1' },
+    }),
   );
   if (payload.success === false) throw new Error(payload.error || 'Failed to load songs');
   return payload.songs ?? [];

@@ -59,7 +59,21 @@ MIN_EPISODE_BYTES = 32 * 1024 * 1024      # 32 MB
 
 # Where the episode number sits in a name — everything AFTER it is release detail
 # ('.1080p.WEB.sample'), everything before is the show's own title.
-_EPISODE_TOKEN = re.compile(r"(?i)s\d{1,3}[\s._-]?e\d{1,4}")
+_EPISODE_TOKEN = re.compile(
+    r"(?i)(?:s\d{1,3}[\s._-]?e\d{1,4}|\b\d{1,2}x\d{2,3}\b|"
+    r"\b(?:season|saison|staffel|temporada|stagione)[\s._-]?\d{1,2}[\s._-]+(?:episodes?|ep\.?)[\s._-]*\d{1,3}\b|"
+    r"\b(?:episodes?|ep\.?)[\s._-]*\d{1,3}\b|\be\d{2,3}\b)"
+)
+# Standalone episode number inside a known season pack ('Blade Runner 2099 E01.mkv',
+# 'E01E02.mkv', 'E01-E02.mkv', 'E01-02.mkv'). Word-bounded so it never fires inside
+# words or codecs (HEVC, WEB, REPACK) and only applied when season context is known.
+_BARE_EXX = re.compile(
+    r"(?<![A-Za-z0-9])E(\d{1,3})((?:[-.\s]?E\d{1,3})+|-\d{1,3}(?![\dp]))?(?![A-Za-z0-9])",
+    re.I,
+)
+_FOLDER_SEASON = re.compile(
+    r"(?i)(?:\bS(\d{1,3})\b|\b(?:season|saison|staffel|temporada|stagione)[\s._-]?(\d{1,2})\b)"
+)
 _SEGMENT_SPLIT = re.compile(r"[.\s_\-\[\]()]+")
 
 
@@ -130,17 +144,48 @@ def classify_file(path: Any, size_bytes: Any = None) -> Optional[str]:
     return None
 
 
+def _season_from_dirs(filename: str) -> Optional[int]:
+    """Infer season number from parent directory names (e.g. 'Season 1/Show E01.mkv')."""
+    parts = str(filename or "").replace("\\", "/").split("/")[:-1]
+    for folder in reversed(parts):
+        m = _FOLDER_SEASON.search(folder)
+        if m:
+            raw = m.group(1) or m.group(2)
+            try:
+                return int(raw)
+            except (TypeError, ValueError):
+                continue
+    return None
+
+
+def _coerce_season(want_season: Any) -> Optional[int]:
+    if want_season is None:
+        return None
+    try:
+        return int(want_season)
+    except (TypeError, ValueError):
+        return None
+
+
+# a special, an OVA or OAD, named so: never an absolute-numbered episode
+_SPECIAL_NAME = re.compile(r"(?i)(?<![a-z])(?:specials?|ova|oad|christmas|xmas)(?![a-z])")
+
+
 def episode_keys_for(filename: Any, *, want_season: Any = None,
                      air_dates: Optional[Dict[str, tuple]] = None,
                      absolute_map: Optional[Dict[int, tuple]] = None) -> List[tuple]:
     """Every (season, episode) this filename claims — usually one, sometimes two.
 
     A multi-episode file (``S01E01E02``) genuinely IS both episodes, so it
-    claims both; the existing parser already reports the span. Daily and anime
-    naming are resolved through the caller's maps rather than guessed at here,
-    which keeps this pure and keeps the numbering authority in one place."""
+    claims both; the existing parser already reports the span. Season-pack files
+    that omit the season prefix (``Blade Runner 2099 E01.mkv``, ``Episode 02.mkv``)
+    inherit the season from their parent directory (``Season 1/``) or the pack's
+    ``want_season``. Daily and anime naming are resolved through the caller's
+    maps rather than guessed at here."""
     from core.video.release_parse import has_absolute_episode, parse_release
-    parsed = parse_release(os.path.basename(str(filename or "")))
+    raw_path = str(filename or "")
+    base = os.path.basename(raw_path)
+    parsed = parse_release(base)
     season, ep = parsed.get("season"), parsed.get("episode")
 
     if ep is not None and season is not None:
@@ -149,20 +194,121 @@ def episode_keys_for(filename: Any, *, want_season: Any = None,
             end = ep
         return [(season, n) for n in range(ep, end + 1)]
 
+    # Episode number present without season (e.g. 'Show Episode 01.mkv'):
+    # use parent folder season or the pack's known want_season.
+    fallback_season = _season_from_dirs(raw_path)
+    if fallback_season is None:
+        fallback_season = _coerce_season(want_season)
+
+    if ep is not None and fallback_season is not None:
+        end = parsed.get("episode_end") or ep
+        if end < ep:
+            end = ep
+        return [(fallback_season, n) for n in range(ep, end + 1)]
+
     # Daily series: the air date IS the identity ('Show.2026.07.08...').
     if parsed.get("air_date") and air_dates:
         hit = air_dates.get(parsed["air_date"])
         if hit:
             return [hit]
 
-    # Anime: scene numbering is absolute with no season.
-    if absolute_map:
-        for absolute, key in absolute_map.items():
-            if has_absolute_episode(os.path.basename(str(filename or "")), absolute):
+    # Anime: scene numbering is absolute with no season. never for a dated
+    # name (its date's digits aren't an episode: a date the list doesn't know
+    # stays unplaced), nor a special or an OVA ('Christmas Special 2' is not
+    # the real '- 02', #2764)
+    if absolute_map and not parsed.get("air_date") and not _SPECIAL_NAME.search(base):
+        # only the numbers the name carries are worth asking about: a
+        # thousand-episode show times a thousand-file pack is a million
+        # checks otherwise
+        for absolute in sorted({int(x) for x in re.findall(r"\d{1,4}", base)}):
+            key = absolute_map.get(absolute)
+            if key is not None and has_absolute_episode(base, absolute):
                 return [key]
+
+    # Season-pack bare E01 / E01E02 / E01-02 (only when season context is known,
+    # so unseasoned loose files never guess season 1).
+    if fallback_season is not None and not parsed.get("is_season_pack"):
+        stem = os.path.splitext(base)[0]
+        bm = _BARE_EXX.search(stem)
+        if bm:
+            first = int(bm.group(1))
+            tail = bm.group(2)
+            last = int(re.findall(r"\d+", tail)[-1]) if tail else first
+            if last < first:
+                last = first
+            return [(fallback_season, n) for n in range(first, last + 1)]
 
     # A bare 'S01' with no episode is the pack itself, not an episode.
     return []
+
+
+# Where an extra goes inside the show's folder: the local extras folder names
+# Plex and Jellyfin both read (#2764). A sample, proof or screens file is not
+# an extra; those are still skipped.
+_EXTRA_FOLDERS = {
+    "featurette": "Featurettes", "featurettes": "Featurettes",
+    "behind the scenes": "Behind The Scenes", "deleted scenes": "Deleted Scenes",
+    "trailer": "Trailers", "trailers": "Trailers",
+    "extra": "Other", "extras": "Other", "bonus": "Other", "bonus features": "Other",
+}
+
+# a pack's movie folder: 'Films', 'Movies', 'Film' ... (#2764)
+_MOVIE_DIRS = frozenset({"film", "films", "movie", "movies", "filme", "peliculas",
+                         "películas", "les films"})
+
+
+_NOT_EXTRAS = frozenset({"sample", "samples", "proof", "screens"})
+
+
+def extra_folder(path: Any) -> Optional[str]:
+    """The extras folder a pack file belongs in ('Featurettes', 'Other' ...),
+    or None when it isn't an extra (a sample, an episode, anything else).
+    A sample anywhere in it ('Extras/Sample/x.mkv', 'Extras/x.sample.mkv')
+    is still a sample."""
+    p = str(path or "")
+    dirs = [d.strip().lower() for d in p.replace("\\", "/").split("/")[:-1]]
+    if any(d in _NOT_EXTRAS for d in dirs) or _name_is_junk(p) in _NOT_EXTRAS:
+        return None
+    junk = _is_junk(p)
+    return _EXTRA_FOLDERS.get(junk) if junk else None
+
+
+def _in_movie_dir(path: str) -> bool:
+    parts = str(path or "").replace("\\", "/").split("/")[:-1]
+    return any(d.strip().lower() in _MOVIE_DIRS for d in parts)
+
+
+_BRACKETS = re.compile(r"\[[^\]]*\]")
+# ' - 01', ' - 1071', ' - 05v2' : an anime / absolute episode number, never a movie
+# (' - 2002' is a year: 'Spider-Man - 2002.mkv')
+_NUMBERED_TAIL = re.compile(r"\s-\s(?!(?:19|20)\d\d(?!\d))\d{1,4}(?:v\d)?(?=\s|$|\(|\[)")
+# a pack with more year-named files than this outside a Films folder is an
+# unnumbered episode run, not a few movies: those stay unplaced
+MAX_LOOSE_MOVIES = 3
+
+
+def movie_guess(path: Any) -> Optional[Dict[str, Any]]:
+    """{title, year, in_movie_dir} when a pack file with no episode number
+    looks like a movie: a title and a year in its name ('South Park Bigger
+    Longer and Uncut (1999).mkv'), or any file in a 'Films' folder. A dated
+    daily episode ('Show.2024.03.05') is not a movie. None otherwise."""
+    from core.video.release_parse import extract_title, parse_release
+    base = os.path.basename(str(path or ""))
+    # release-group and hash tags ('[SubsPlease] ', ' [ABCD1234]') aren't the title
+    stem = _BRACKETS.sub(" ", os.path.splitext(base)[0]).strip()
+    if _NUMBERED_TAIL.search(stem):
+        return None          # 'One Piece (1999) - 1071': an episode by its number
+    parsed = parse_release(stem)
+    if parsed.get("air_date") or parsed.get("episode") is not None:
+        return None
+    in_dir = _in_movie_dir(str(path or ""))
+    year = parsed.get("year")
+    title = extract_title(stem) if year else ""
+    if not title and in_dir:
+        title = extract_title(stem) or stem
+    if not title or not (year or in_dir):
+        return None
+    return {"title": title.strip(" -_.([{"), "year": year, "in_movie_dir": in_dir}
 
 
 def _inside(path: Any, root: Any) -> str:
@@ -184,7 +330,10 @@ def map_pack(files: Iterable[Any], *, want_season: Any = None, root: Any = None,
     """Assign a pack's files to episodes.
 
     ``files`` = [{"path", "size_bytes"}, ...]. Returns
-    ``{"claimed": {(s, e): {...}}, "skipped": [{"path", "why"}]}``. ``root`` is the
+    ``{"claimed": {(s, e): {...}}, "skipped": [{"path", "why"}], "movies": [...],
+    "extras": [...]}``: ``movies`` are files with no episode number that name a
+    title and a year (or sit in a 'Films' folder), ``extras`` are featurettes,
+    bonus and the like with the extras folder they go in (#2764). ``root`` is the
     pack folder; the sample/extras check is scoped inside it, because the folders
     ABOVE it are the user's own layout and say nothing about the release.
 
@@ -205,20 +354,44 @@ def map_pack(files: Iterable[Any], *, want_season: Any = None, root: Any = None,
       that season's."""
     claimed: Dict[tuple, Dict[str, Any]] = {}
     skipped: List[Dict[str, str]] = []
+    movies: List[Dict[str, Any]] = []
+    extras: List[Dict[str, Any]] = []
 
     for entry in (files or []):
         if isinstance(entry, dict):
             path, size = entry.get("path"), entry.get("size_bytes")
         else:
             path, size = entry, None
-        why = classify_file(_inside(path, root), size)
+        inside = _inside(path, root)
+        why = classify_file(inside, size)
+        folder = extra_folder(inside) if why and _ext(str(path or "")) in VIDEO_EXTS else None
+        if folder:
+            # an extra: unless it is numbered as a special ('Bonus/Show S00E03'),
+            # it goes into the show's extras folder, not nowhere (#2764)
+            keys = episode_keys_for(path, want_season=None)
+            if keys and all(k[0] == 0 for k in keys):
+                why = None
+            else:
+                extras.append({"path": str(path), "size_bytes": size, "folder": folder})
+                continue
         if why:
             skipped.append({"path": str(path or ""), "why": why})
             continue
 
-        keys = episode_keys_for(path, want_season=want_season,
-                                air_dates=air_dates, absolute_map=absolute_map)
+        # the file's own numbering first; the show's date and absolute lists
+        # only for a file that has none, and never in a movie folder (#2764)
+        keys = episode_keys_for(path, want_season=want_season)
+        named = bool(keys)
+        if not keys and not _in_movie_dir(inside):
+            keys = episode_keys_for(path, want_season=want_season,
+                                    air_dates=air_dates, absolute_map=absolute_map)
         if not keys:
+            guess = movie_guess(inside)
+            if guess:
+                # a movie inside a show pack ('Films/South Park (1999).mkv'):
+                # the caller looks it up and files it as a movie (#2764)
+                movies.append({"path": str(path), "size_bytes": size, **guess})
+                continue
             skipped.append({"path": str(path), "why": "no episode number in the filename",
                             "unplaced": True})
             continue
@@ -229,31 +402,52 @@ def map_pack(files: Iterable[Any], *, want_season: Any = None, root: Any = None,
             except (TypeError, ValueError):
                 wanted = None
             if wanted is not None:
-                off = [k for k in keys if k[0] != wanted]
+                # specials (season 0) ride along with any season: they are
+                # the show's, and season 0 is where they go (#2764)
+                off = [k for k in keys if k[0] != wanted and k[0] != 0]
                 if off and len(off) == len(keys):
                     skipped.append({"path": str(path),
                                     "why": "season %s, but this pack is season %s" % (off[0][0], wanted),
                                     "unplaced": True})
                     continue
-                keys = [k for k in keys if k[0] == wanted]
+                keys = [k for k in keys if k[0] in (wanted, 0)]
 
         for key in keys:
             prev = claimed.get(key)
             if prev is None:
-                claimed[key] = {"path": str(path), "size_bytes": size}
+                claimed[key] = {"path": str(path), "size_bytes": size, "named": named}
                 continue
-            # Contested: keep the bigger file, and say what lost.
-            try:
-                bigger = int(size or 0) > int(prev.get("size_bytes") or 0)
-            except (TypeError, ValueError):
-                bigger = False
-            loser = str(path) if not bigger else str(prev["path"])
-            if bigger:
-                claimed[key] = {"path": str(path), "size_bytes": size}
-            skipped.append({"path": loser,
-                            "why": "another file for S%02dE%02d was larger" % key})
+            # Contested. a file that names its SxxEyy beats one read off the
+            # show's list, whatever their sizes; between equals the bigger
+            # wins. a loser read off the show's list may be anything (a movie,
+            # a special): kept, unplaced. two files that both name the episode
+            # are a copy and its duplicate: the smaller one is done with
+            if named != bool(prev.get("named")):
+                wins = named
+                why = "S%02dE%02d is named by another file" % key
+            else:
+                try:
+                    wins = int(size or 0) > int(prev.get("size_bytes") or 0)
+                except (TypeError, ValueError):
+                    wins = False
+                why = "another file for S%02dE%02d was larger" % key
+            loser = str(path) if not wins else str(prev["path"])
+            if wins:
+                claimed[key] = {"path": str(path), "size_bytes": size, "named": named}
+            skip = {"path": loser, "why": why}
+            if not (named and prev.get("named")):
+                skip["unplaced"] = True
+            skipped.append(skip)
 
-    return {"claimed": claimed, "skipped": skipped}
+    loose = [m for m in movies if not m.get("in_movie_dir")]
+    if len(loose) > MAX_LOOSE_MOVIES:
+        # many year-named files with no number: episodes whose numbering we
+        # can't read, not movies. the old unplaced skip, no TMDB lookups
+        for m in loose:
+            skipped.append({"path": m["path"], "why": "no episode number in the filename",
+                            "unplaced": True})
+        movies = [m for m in movies if m.get("in_movie_dir")]
+    return {"claimed": claimed, "skipped": skipped, "movies": movies, "extras": extras}
 
 
 def unclaimed_episodes(claimed: Dict[tuple, Any], wanted: Iterable[tuple]) -> List[tuple]:
@@ -318,4 +512,5 @@ def want_season_of(dl: Any) -> Optional[int]:
 
 
 __all__ = ["map_pack", "episode_keys_for", "classify_file", "unclaimed_episodes",
+           "extra_folder", "movie_guess",
            "is_pack_download", "want_season_of", "VIDEO_EXTS", "MIN_EPISODE_BYTES"]

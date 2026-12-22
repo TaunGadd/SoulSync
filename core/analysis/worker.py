@@ -34,6 +34,7 @@ import threading
 import time
 from typing import Any, Callable, Dict, Optional
 
+from core.background_work.live_counts import CAUGHT_UP
 from utils.logging_config import get_logger
 
 logger = get_logger("analysis.worker")
@@ -47,7 +48,7 @@ RETRY_AFTER_S = 24 * 3600
 IDLE_SLEEP_S = 30 * 60
 COUNTS_MAX_AGE_S = 45        # the live strip asks every few seconds: counting 300k rows isn't free
 UNREACHABLE_RETRY_S = 3600   # a file that couldn't be reached is looked at again after this
-UNREACHABLE_STREAK = 3       # this many unreachable in a row: the drive is gone, rest
+UNREACHABLE_STREAK = 3       # this many unreachable in a row, their library folder gone too: rest
 FAIL_STREAK = 5              # this many failures in a row: something's wrong, rest
 REST_S = 600
 REST_MAX_S = 6 * 3600
@@ -66,7 +67,10 @@ def _version() -> int:
 
 
 def _live_file_sql(f: str = "f") -> str:
-    return (f"COALESCE({f}.file_state, 'active') NOT IN ('deleted', 'missing_confirmed') "
+    # a file the library scan already found missing (suspected or confirmed)
+    # is a known miss: asking for it again only told us what we knew, and
+    # thousands of them read as a drive that was gone (Discord, Dec 17)
+    return (f"COALESCE({f}.file_state, 'active') NOT IN ('deleted', 'missing_confirmed', 'missing_suspected') "
             f"AND COALESCE({f}.import_status, 'imported') = 'imported' AND {f}.track_id IS NOT NULL "
             f"AND COALESCE({f}.is_primary, 1) = 1")
 
@@ -197,13 +201,15 @@ class MusicAnalysisWorker:
                  analyze: Optional[Callable[[str], Dict[str, Any]]] = None,
                  resolve: Optional[Callable[[str], Optional[str]]] = None,
                  write_tags: Optional[Callable[..., bool]] = None,
-                 gate: Optional[Callable[[], Optional[str]]] = None):
+                 gate: Optional[Callable[[], Optional[str]]] = None,
+                 root_healthy: Optional[Callable[[str], bool]] = None):
         self.db = db
         self.config_manager = config_manager
         self._analyze = analyze
         self._resolve = resolve
         self._write = write_tags
         self._gate = gate
+        self._root_healthy = root_healthy
         self.running = False
         self.paused = False
         self.waiting: Optional[str] = None
@@ -216,13 +222,16 @@ class MusicAnalysisWorker:
         self._seen_up_to: Optional[int] = None   # new arrivals are past this
         self._cursor: Optional[int] = None       # the backlog walks down from here
         self.stats = {"analyzed": 0, "failed": 0, "tags_written": 0, "unreachable": 0,
-                      "started": time.time()}
+                      "missing": 0, "started": time.time()}
         self._unreachable: Dict[int, float] = {}  # file id -> when it couldn't be reached
         self._miss_streak = 0
         self._fail_streak = 0
         self._rest_until = 0.0
         self._rest_why: Optional[str] = None
-        self._counts: Optional[tuple] = None  # (when, done, failed, total)
+        # (done, failed, total): the live strip reads the last ones and never
+        # waits on the count (core/background_work/live_counts)
+        from core.background_work.live_counts import LiveCounts
+        self._counts = LiveCounts(self._count_now, "song-analysis")
 
     # ── settings ──
     def _get(self, key: str, default: Any) -> Any:
@@ -335,10 +344,34 @@ class MusicAnalysisWorker:
         self._rest_until = time.time() + seconds
         self._rest_why = why
 
+    def _drive_there(self, stored: Any) -> bool:
+        """whether the library folder this file lives under can be seen: its
+        own folder, a folder above it inside a library root, or every
+        declared root mounted (``missing_path_root_is_healthy``, the rule the
+        library scan judges a miss by)"""
+        try:
+            if self._root_healthy is not None:
+                return bool(self._root_healthy(str(stored or "")))
+            from core.library2.paths import missing_path_root_is_healthy
+            return bool(missing_path_root_is_healthy(str(stored or "")))
+        except Exception:  # noqa: BLE001 - can't tell: treat it as the drive, rest
+            logger.debug("library folder check failed for %s", stored, exc_info=True)
+            return False
+
     def _unreachable_file(self, row: Dict[str, Any]) -> None:
         """not reachable from here right now: not the file's fault, the next
-        pass tries again"""
+        pass tries again.
+
+        one missing file is just skipped. only files whose library folder is
+        gone too count towards resting: three missing files in a row used to
+        park the job for good on a library with a few thousand stale records
+        (renamed outside SoulSync, a made-up server path), saying the drive
+        was gone while it was right there"""
         self._unreachable[int(row["id"])] = time.time()
+        if self._drive_there(row.get("path")):
+            self.stats["missing"] += 1
+            self._miss_streak = 0
+            return
         self.stats["unreachable"] += 1
         self._miss_streak += 1
         if self._miss_streak >= UNREACHABLE_STREAK:
@@ -361,7 +394,7 @@ class MusicAnalysisWorker:
                 r = conn.execute("SELECT bpm FROM lib2_tracks WHERE id = ?", (int(row["track_id"]),)).fetchone()
                 provider = r[0] if r else None
         if not row:
-            self.waiting = "all caught up"
+            self.waiting = CAUGHT_UP
             return False
         self.waiting = None
         self.current = {"track_id": int(row["track_id"]), "file_id": int(row["id"]), "since": time.time()}
@@ -479,12 +512,12 @@ class MusicAnalysisWorker:
                 self._sleep(60)
         self.running = False
 
-    def _count(self, max_age: float) -> tuple:
-        """(done, failed, total): full counts over the library, so kept a
-        little while (the live strip asks every few seconds)"""
-        c = self._counts
-        if c is not None and max_age > 0 and time.time() - c[0] < max_age:
-            return c[1:]
+    def _count(self, max_age: float) -> Optional[tuple]:
+        """(done, failed, total): full counts over the library. max_age > 0
+        (the live strip): the last ones at once, None before the first"""
+        return self._counts.get(max_age)
+
+    def _count_now(self) -> tuple:
         from core.analysis.music_analysis import ensure_tables
         ensure_tables(self.db)
         with self.db._get_connection() as conn:
@@ -494,19 +527,24 @@ class MusicAnalysisWorker:
                                   f"AND attempts >= {MAX_ATTEMPTS}").fetchone()[0]
             total = conn.execute(f"SELECT COUNT(*) FROM lib2_track_files f WHERE {_live_file_sql('f')}"
                                  ).fetchone()[0]
-        self._counts = (time.time(), int(done), int(failed), int(total))
-        return self._counts[1:]
+        return int(done), int(failed), int(total)
 
-    def status(self, max_age: float = 0) -> Dict[str, Any]:
-        """``max_age``: counts this many seconds old will do"""
-        done, failed, total = self._count(max_age)
+    def status(self, max_age: float = 0, counts: bool = True) -> Dict[str, Any]:
+        """``max_age``: counts this many seconds old will do. ``counts=False``: the
+        job's state alone, no counting (the live strip asks that first)"""
+        got = self._count(max_age) if counts else None
         elapsed = max(1.0, time.time() - self.stats["started"])
         rate = self.stats["analyzed"] / elapsed * 3600  # songs an hour this session
-        left = max(0, int(total) - int(done) - int(failed))
+        if got is None:
+            # still being counted (the live strip's first ask): no numbers yet
+            done = failed = total = left = None
+        else:
+            done, failed, total = (int(x) for x in got)
+            left = max(0, total - done - failed)
         return {"enabled": self.enabled(), "running": self.running, "paused": self.paused,
-                "waiting": self.waiting, "current": self.current, "done": int(done),
-                "failed": int(failed), "total": int(total), "left": left,
-                "per_hour": round(rate, 1), "eta_s": int(left / rate * 3600) if rate > 0 else None,
+                "waiting": self.waiting, "current": self.current, "done": done,
+                "failed": failed, "total": total, "left": left,
+                "per_hour": round(rate, 1), "eta_s": int(left / rate * 3600) if rate > 0 and left else None,
                 "write_tags": self.write_mode(), "session": dict(self.stats)}
 
 

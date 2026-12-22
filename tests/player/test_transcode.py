@@ -39,14 +39,14 @@ def test_the_command():
     assert copy == ["ffmpeg", "-hide_banner", "-loglevel", "error", "-nostdin", "-i", "/m/a.mkv",
                     "-map", "0:v:0", "-map", "0:a:0?", "-sn", "-dn", "-c:v", "copy",
                     "-c:a", "aac", "-b:a", "192k", "-ac", "2",
-                    "-movflags", "frag_keyframe+empty_moov+default_base_moof", "-f", "mp4", "pipe:1"]
+                    "-movflags", "frag_keyframe+empty_moov+default_base_moof+delay_moov", "-f", "mp4", "pipe:1"]
     seek = T.command("ffmpeg", "/m/a.mkv", T.plan("hevc", "aac", quality="720p"), 754.5, cpu)
     assert seek == ["ffmpeg", "-hide_banner", "-loglevel", "error", "-nostdin", "-ss", "754.500",
                     "-i", "/m/a.mkv", "-map", "0:v:0", "-map", "0:a:0?", "-sn", "-dn",
                     "-vf", "scale=-2:'min(720,ih)',format=yuv420p", "-c:v", "libx264",
                     "-preset", "veryfast", "-crf", "21", "-profile:v", "high", "-maxrate", "4M", "-bufsize", "4M",
                     "-g", "48", "-keyint_min", "48", "-sc_threshold", "0", "-c:a", "copy",
-                    "-movflags", "frag_keyframe+empty_moov+default_base_moof", "-f", "mp4", "pipe:1"]
+                    "-movflags", "frag_keyframe+empty_moov+default_base_moof+delay_moov", "-f", "mp4", "pipe:1"]
     hdr = T.plan("hevc", "aac", hdr="HDR10")
     mapped = T.command("ffmpeg", "x", hdr, 0, cpu, can_tonemap=True)
     assert "tonemap" in mapped[mapped.index("-vf") + 1]
@@ -214,7 +214,8 @@ def test_playable_offers_the_converted_stream_only_when_needed(client):
     body = client.get("/api/player/playable/movie/ac3").get_json()
     assert body["url"] == "/api/player/transcode/movie/ac3?q=original&part=7"
     assert body["transcode"] == {"video": "copy", "audio": "aac", "reasons": ["AC3 audio to AAC"],
-                                 "quality": "original", "tonemap": False, "encoder": None}
+                                 "quality": "original", "tonemap": False, "encoder": None,
+                                 "hdr": False, "height": 1080}
     fine = client.get("/api/player/playable/movie/fine").get_json()
     assert "transcode" not in fine and fine["url"].startswith("/api/player/stream/")
     assert fine["fallback_url"] == "/api/player/transcode/movie/fine?q=original&part=8"
@@ -224,12 +225,12 @@ def test_playable_offers_the_converted_stream_only_when_needed(client):
 
 def test_transcode_streams_and_says_when_it_is_full(client, monkeypatch):
     seen = []
-    monkeypatch.setattr(T, "stream", lambda job, owner=None: seen.append(job.cmd) or iter([b"mp4"]))
+    monkeypatch.setattr(T, "stream", lambda job, owner=None, preview=False: seen.append(job.cmd) or iter([b"mp4"]))
     res = client.get("/api/player/transcode/movie/ac3?t=90&q=original")
     assert res.status_code == 200 and res.data == b"mp4" and res.mimetype == "video/mp4"
     assert seen[0][seen[0].index("-ss") + 1] == "90.000"
 
-    def busy(cmd, owner=None):
+    def busy(cmd, owner=None, preview=False):
         raise T.Busy()
 
     monkeypatch.setattr(T, "stream", busy)
@@ -337,7 +338,7 @@ def test_a_stopped_screen_item_is_not_served_for_a_while(client, monkeypatch):
     again for it is refused, with the admin's words; other films still play"""
     from core.player import presence
     monkeypatch.setattr("core.profile_context.get_current_profile_id", lambda: 1)
-    monkeypatch.setattr(T, "stream", lambda cmd, owner=None: iter([b"mp4"]))
+    monkeypatch.setattr(T, "stream", lambda cmd, owner=None, preview=False: iter([b"mp4"]))
     presence._sessions.clear()
     presence._stops.clear()
     presence.beat(1, {"session": "tv", "item_type": "movie", "item_id": "ac3", "position": 1, "duration": 100,
@@ -453,6 +454,28 @@ def test_the_admin_slots_setting_is_the_limit(monkeypatch):
     assert T._slots.in_use == 0
 
 
+def test_interlaced_video_is_deinterlaced_not_copied():
+    # a 1080i hdtv recording copied into the converter's mp4 stuttered on a
+    # shield (frames dropped, sound fine); the file played direct was fine
+    cpu = ("libx264", "CPU", [], "")
+    i = T.plan("h264", "ac3", codec_facts={"interlaced": True})
+    assert (i.copy_video, i.copy_audio, i.deinterlace) == (False, False, True)
+    assert i.reasons == ["interlaced video deinterlaced", "AC3 audio to AAC"]
+    vf = T.command("ffmpeg", "x.mkv", i, 0, cpu)
+    assert vf[vf.index("-vf") + 1].startswith("bwdif=mode=send_field:deint=interlaced,scale=")
+    # a gpu encode still deinterlaces: the frames come back to the cpu for it
+    from core.player import hwaccel
+    job = T.build("ffmpeg", "x.mkv", i, 0, hwaccel.make("nvenc"))
+    assert "bwdif=mode=send_field:deint=interlaced" in " ".join(job.cmd)
+    # progressive is copied as before, and never deinterlaced
+    p = T.plan("h264", "ac3", codec_facts={"interlaced": False})
+    assert (p.copy_video, p.deinterlace) == (True, False)
+    assert "bwdif" not in " ".join(T.command("ffmpeg", "x", T.plan("hevc", "aac"), 0, cpu))
+    # a shrink still says why it shrinks, and still deinterlaces
+    small = T.plan("h264", "aac", quality="720p", height=1080, codec_facts={"interlaced": True})
+    assert small.deinterlace and small.reasons == ["H264 video to H.264 at 720p"]
+
+
 def test_build_keeps_a_cpu_twin_only_for_gpu_jobs():
     from core.player import hwaccel
     hevc = T.plan("hevc", "aac", quality="720p")
@@ -477,3 +500,173 @@ def test_mp3_is_never_copied_into_a_converted_stream():
     assert T.plan("mpeg4", "aac", height=352).copy_audio is True
     cast = ({"h264"}, {"aac", "mp3"})
     assert T.plan("h264", "mp3", quality="cast", height=720, copyable=cast).copy_audio is True
+
+
+def test_a_paused_viewers_slot_goes_to_the_next_one(monkeypatch):
+    """#2575: a paused browser keeps the connection open, the request thread
+    sits on a full socket and close never comes. three of those and every
+    conversion after was Busy until a restart. a full house now stops the one
+    nobody has read from longest (past STALL_SECONDS); a run still being read
+    is never touched"""
+    procs = []
+    clock = [1000.0]
+    monkeypatch.setattr(T.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(T, "_slots", __import__("threading").BoundedSemaphore(2))
+    monkeypatch.setattr(T, "_owners", {})
+    monkeypatch.setattr(T.subprocess, "Popen", lambda *a, **k: procs.append(FakeProc([b"a" * T.PRIME_BYTES] * 50)) or procs[-1])
+    paused = T.stream(["ffmpeg"], owner="1:tab-one")
+    watching = T.stream(["ffmpeg"], owner="2:tab-two")
+    next(paused)
+    clock[0] += 20
+    next(watching)
+    # every slot taken and nobody stalled long enough yet: busy, as before
+    with pytest.raises(T.Busy):
+        T.stream(["ffmpeg"], owner="3:tab-three")
+    clock[0] += T.STALL_SECONDS
+    next(watching)                       # still being read
+    third = T.stream(["ffmpeg"], owner="3:tab-three")
+    assert paused.closed and procs[0].killed
+    assert not watching.closed and not procs[1].killed
+    assert set(T._owners) == {"2:tab-two", "3:tab-three"}
+    # the paused screen's thread wakes up later: its stream just ends
+    with pytest.raises(StopIteration):
+        next(paused)
+    third.close()
+    watching.close()
+    assert T._live == set()
+
+
+def test_a_long_abandoned_conversion_ends_with_slots_to_spare(monkeypatch):
+    procs = []
+    clock = [1000.0]
+    monkeypatch.setattr(T.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(T, "_slots", __import__("threading").BoundedSemaphore(3))
+    monkeypatch.setattr(T.subprocess, "Popen", lambda *a, **k: procs.append(FakeProc([b"ab"])) or procs[-1])
+    gone = T.stream(["ffmpeg"])
+    clock[0] += T.ABANDONED_SECONDS
+    assert T._reclaim() == 1 and gone.closed
+    fresh = T.stream(["ffmpeg"])
+    assert T._reclaim() == 0 and not fresh.closed
+    fresh.close()
+
+
+# ── a GPU decode that fails: the CPU decodes, the GPU still encodes ─────
+# Dec 16 2026: a 4K AV1 file on a GTX 1080 (no AV1 decode) fell back to the
+# whole job on the CPU: 1080p libx264 for the film, 80% of a Ryzen 3700X
+
+def _uhd_av1():
+    # a TV that doesn't play AV1 (a Shield): converted, 4K HEVC on the card
+    return T.plan("av1", "aac", height=2160, hevc=True, codec_facts={"codec": "av1", "bit_depth": 8},
+                  copyable=(("h264", "hevc"), ("aac",)))
+
+
+def test_a_gpu_decode_job_keeps_a_cpu_decoded_twin_at_the_same_size_and_codec():
+    from core.player import hwaccel
+    p = _uhd_av1()
+    job = T.build("ffmpeg", "x.mkv", p, 0, hwaccel.make("nvenc"), duration=12.0)
+    assert job.hw_decode == ("av1", 8) and "-hwaccel" in job.cmd
+    sw = job.sw_cmd
+    assert "-hwaccel" not in sw
+    assert sw[sw.index("-c:v") + 1] == "hevc_nvenc" and "'min(2160,ih)'" in " ".join(sw)
+    assert sw[sw.index("-t") + 1] == "12.000"  # a hero preview's clip stays a clip
+    # the CPU job is still the last resort, and still the clip
+    assert "libx264" in job.cpu_cmd and job.cpu_cmd[job.cpu_cmd.index("-t") + 1] == "12.000"
+    # no GPU decode, nothing to retry with the CPU decoding
+    assert T.build("ffmpeg", "x", p, 0, hwaccel.make("nvenc")).sw_cmd is not None
+    assert T.build("ffmpeg", "x", p.cpu_decoded(), 0, hwaccel.make("nvenc")).sw_cmd is None
+    assert T.build("ffmpeg", "x", p, 0).sw_cmd is None
+
+
+def _decode_job(hw_decode=("av1", 8)):
+    from core.player import hwaccel
+    return T.Job(cmd=["gpu"], enc=hwaccel.as_hevc(hwaccel.make("nvenc")), hw_decode=hw_decode,
+                 cpu_cmd=["cpu"], ffmpeg="ffmpeg", sw_cmd=["sw"])
+
+
+def _popen_with(said, results):
+    """Popen whose GPU run writes ``said`` to stderr; results: argv[0] -> proc maker"""
+    started = []
+
+    def popen(argv, **k):
+        started.append(argv[0])
+        if argv[0] == "gpu" and said:
+            k["stderr"].write(said.encode())
+            k["stderr"].flush()
+        return results.get(argv[0], lambda: FakeProc([b"ok"]))()
+
+    return popen, started
+
+
+def test_a_refused_gpu_decode_retries_with_the_cpu_decoding_and_the_gpu_encoding(monkeypatch):
+    from core.player import hwaccel
+    marked = []
+    monkeypatch.setattr(T, "_slots", __import__("threading").BoundedSemaphore(1))
+    monkeypatch.setattr(T, "_owners", {})
+    popen, started = _popen_with("[av1 @ 0x1] Your platform doesn't support hardware accelerated AV1 decoding.",
+                                 {"gpu": DeadProc, "sw": lambda: FakeProc([b"sw-bytes"])})
+    monkeypatch.setattr(T.subprocess, "Popen", popen)
+    monkeypatch.setattr(hwaccel, "mark_failed",
+                        lambda ff, enc, dec, reason, tester=None: marked.append((enc.name, dec)) or "decode marked")
+    run = T.stream(_decode_job(), owner="1:tv", preview=True)
+    assert next(run) == b"sw-bytes"
+    assert started == ["gpu", "sw"] and marked == [("hevc_nvenc", ("av1", 8))]
+    assert T.running("1:tv") == {"encoder": "NVIDIA GPU", "hw_decode": False, "fell_back": "decode marked"}
+    assert run.preview is True
+    run.close()
+    T.stream(["x"]).close()  # the one slot is free again
+
+
+def test_a_failed_encoder_goes_straight_to_the_cpu(monkeypatch):
+    from core.player import hwaccel
+    marked = []
+    monkeypatch.setattr(T, "_slots", __import__("threading").BoundedSemaphore(1))
+    monkeypatch.setattr(T, "_owners", {})
+    popen, started = _popen_with("[hevc_nvenc @ 0x1] OpenEncodeSessionEx failed: out of memory",
+                                 {"gpu": DeadProc, "cpu": lambda: FakeProc([b"cpu-bytes"])})
+    monkeypatch.setattr(T.subprocess, "Popen", popen)
+    monkeypatch.setattr(hwaccel, "mark_failed",
+                        lambda ff, enc, dec, reason, tester=None: marked.append(dec) or "encoder marked")
+    run = T.stream(_decode_job(), owner="1:tv")
+    assert b"".join(run) == b"cpu-bytes"
+    assert started == ["gpu", "cpu"] and marked == [None]
+
+
+def test_a_cpu_decoded_retry_that_fails_too_ends_on_the_cpu(monkeypatch):
+    from core.player import hwaccel
+    marked = []
+    monkeypatch.setattr(T, "_slots", __import__("threading").BoundedSemaphore(1))
+    monkeypatch.setattr(T, "_owners", {})
+    popen, started = _popen_with("Hardware is lacking required capabilities",
+                                 {"gpu": DeadProc, "sw": DeadProc, "cpu": lambda: FakeProc([b"cpu-bytes"])})
+    monkeypatch.setattr(T.subprocess, "Popen", popen)
+    monkeypatch.setattr(hwaccel, "mark_failed",
+                        lambda ff, enc, dec, reason, tester=None: marked.append(dec) or "encoder marked")
+    run = T.stream(_decode_job(), owner="1:tv")
+    assert next(run) == b"cpu-bytes"
+    assert started == ["gpu", "sw", "cpu"] and marked == [None]
+    assert T.running("1:tv")["encoder"] == "CPU"
+    run.close()
+
+
+def test_the_cpu_decoded_retry_keeps_the_4k_pace(monkeypatch):
+    monkeypatch.setattr(T, "_slots", __import__("threading").BoundedSemaphore(1))
+    monkeypatch.setattr(T, "_owners", {})
+    argvs = []
+
+    def popen(argv, **k):
+        argvs.append(list(argv))
+        return DeadProc() if argv[0] == "gpu" else FakeProc([b"sw"])
+
+    monkeypatch.setattr(T.subprocess, "Popen", popen)
+    from core.player import hwaccel
+    monkeypatch.setattr(hwaccel, "mark_failed", lambda *a, **k: "marked")
+    job = _decode_job()
+    job.cmd = ["gpu", "-progress", T.PROGRESS_SLOT]
+    job.sw_cmd = ["sw", "-progress", T.PROGRESS_SLOT]
+    job.pace = "nvenc:av1:sdr:2160"
+    run = T.stream(job)
+    path = run.progress_path
+    assert path and argvs[0][2] == path
+    assert next(run) == b"sw"
+    assert argvs[1] == ["sw", "-progress", path] and run.meter is not None
+    run.close()

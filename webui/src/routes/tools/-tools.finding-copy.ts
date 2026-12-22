@@ -262,11 +262,14 @@ type Writer = (finding: FindingLike, d: Details, s: Subject, verb: string) => Pa
  * unexplained rather than guessed at.
  */
 const redownload = (verb: string) =>
-  /delete/i.test(verb)
-    ? `${verb} removes this file. It asks first.`
-    : /download|upgrade/i.test(verb)
-      ? `${verb} lets you pick where to get a fresh copy from.`
-      : '';
+  /or remove/i.test(verb)
+    ? // dead files (#2505): the click asks which, and nothing is on disk to delete
+      `${verb} asks whether to get a fresh copy or take the track out of your library.`
+    : /delete/i.test(verb)
+      ? `${verb} removes this file. It asks first.`
+      : /download|upgrade/i.test(verb)
+        ? `${verb} lets you pick where to get a fresh copy from.`
+        : '';
 
 const WRITERS: Record<string, Writer> = {
   library_retag: (finding, d, s, verb) => {
@@ -313,7 +316,13 @@ const WRITERS: Record<string, Writer> = {
       title: s.track,
       sub: joinSub(s.artist, s.album),
       problem: spelled || sentences.join(' '),
-      fix: `${verb} writes the library's ${listWords([...wrong, ...missing].map((word) => word.toLowerCase()))} into the file. Nothing else in it changes.`,
+      // #2476: what the fix writes, from the rows it will write when the
+      // finding has them, so the sentence and the table agree
+      fix: `${verb} writes the library's ${listWords(
+        changes.length
+          ? [...new Set(changes.map((change) => tagChangeLabel(change).toLowerCase()))]
+          : [...wrong, ...missing].map((word) => word.toLowerCase()),
+      )} into the file. Nothing else in it changes.`,
     };
   },
 
@@ -400,18 +409,37 @@ const WRITERS: Record<string, Writer> = {
       title: s.file || withoutPrefix(finding.title),
       sub: s.folder,
       problem: `This audio file is on disk but not in your library.${quality ? ` It is ${quality}.` : ''}`,
-      fix: `${verb} asks whether to send it to staging to be imported, or delete it.`,
+      fix: `${verb} asks whether to send it to staging to be imported, add it where it is from its own tags, or delete it.`,
     };
   },
 
-  dead_file: (finding, _d, s, verb) => ({
-    title: s.track || withoutPrefix(finding.title),
-    sub: joinSub(s.artist, s.album),
-    problem: 'The library lists this track, but its file is gone.',
-    fix: [redownload(verb), 'Remove takes the track out of your library and downloads nothing.']
-      .filter(Boolean)
-      .join(' '),
-  }),
+  dead_file: (finding, d, s, verb) => {
+    const looked = str(arr(d.looked_at)[0]);
+    const twin = obj(d.live_twin);
+    const live = str(twin.path);
+    const where = looked ? ` SoulSync looked for it at ${looked}.` : '';
+    if (live) {
+      return {
+        title: s.track || withoutPrefix(finding.title),
+        sub: joinSub(s.artist, s.album),
+        problem:
+          `The library's record of this track points at a file that is gone, but the song is on disk at ${live}.` +
+          where,
+        fix:
+          twin.kind === 'same_track'
+            ? "Use the file that's there drops the old record; the track keeps the file it has."
+            : "Use the file that's there makes the two records one song on that file, keeping plays, ratings and playlists.",
+      };
+    }
+    return {
+      title: s.track || withoutPrefix(finding.title),
+      sub: joinSub(s.artist, s.album),
+      problem: `The library lists this track, but its file is gone.${where}`,
+      fix: [redownload(verb), 'Remove takes the track out of your library and downloads nothing.']
+        .filter(Boolean)
+        .join(' '),
+    };
+  },
 
   library_unreachable: (finding, d, _s, verb) => {
     const outage = obj(d.outage);
@@ -468,13 +496,22 @@ const WRITERS: Record<string, Writer> = {
   fake_lossless: (finding, d, s, verb) => {
     const cutoff = Number(d.cutoff_khz ?? d.detected_cutoff_khz ?? d.cutoff);
     const format = str(d.format).toUpperCase() || 'lossless file';
+    // #2482: what the check measured: music up to one point and nothing from
+    // another up, in every part of the song it could read
+    const musicTo = Number(d.music_to_khz);
+    const silentFrom = Number(d.silent_from_khz);
+    const measured =
+      Number.isFinite(musicTo) && Number.isFinite(silentFrom) && silentFrom > 0
+        ? `: it has music up to ${musicTo} kHz and nothing above ${silentFrom} kHz, where an MP3 or AAC encoder cuts off.`
+        : null;
     return {
       title: s.track || s.file || withoutPrefix(finding.title),
       sub: joinSub(s.artist, s.album),
       problem: `This ${format} looks like it was made from a lossy file${
-        Number.isFinite(cutoff) && cutoff > 0
+        measured ??
+        (Number.isFinite(cutoff) && cutoff > 0
           ? `: its audio stops at ${cutoff} kHz.`
-          : ', going by where its audio stops.'
+          : ', going by where its audio stops.')
       }`,
       fix: redownload(verb),
     };

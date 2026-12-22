@@ -18,11 +18,69 @@ Never raises: unresolvable paths return ``None``.
 from __future__ import annotations
 
 import os
+import threading
+from contextlib import contextmanager
 from typing import Any, Optional
 
 from utils.logging_config import get_logger
 
 logger = get_logger("library2.paths")
+
+_prefixes = threading.local()
+
+
+@contextmanager
+def remembered_roots():
+    """Within the block, on this thread, ``resolve_lib2_path`` remembers how
+    a stored root became a disk root (``/server/music/A/B/f`` found as
+    ``/music/A/B/f``) and tries that first: one ``exists`` instead of the
+    resolver's walk over every suffix of the path and every root, ~17% of a
+    whole-library retag on 1.2M files. A remembered root that does not hold
+    the file falls through to the full resolver, as before."""
+    previous = getattr(_prefixes, "map", None)
+    _prefixes.map = {}
+    try:
+        yield
+    finally:
+        _prefixes.map = previous
+
+
+def _split(path: str):
+    return [part for part in path.replace("\\", "/").split("/") if part]
+
+
+def _remembered(file_path: str) -> Optional[str]:
+    roots = getattr(_prefixes, "map", None)
+    if not roots:
+        return None
+    parts = _split(file_path)
+    for depth in range(len(parts) - 2, 0, -1):
+        disk_root = roots.get(tuple(parts[:depth]))
+        if disk_root is None:
+            continue
+        candidate = os.path.join(disk_root, *parts[depth:])
+        from core.library.path_resolver import is_deleted_quarantine_path
+        if os.path.exists(candidate) and not is_deleted_quarantine_path(candidate):
+            return candidate
+        return None
+    return None
+
+
+def _remember(file_path: str, found: str) -> None:
+    roots = getattr(_prefixes, "map", None)
+    if roots is None or found == file_path:
+        return
+    stored, disk = _split(file_path), _split(found)
+    same = 0
+    while same < min(len(stored), len(disk)) and stored[-1 - same] == disk[-1 - same]:
+        same += 1
+    # the album folder and the file at least: a match by filename alone is
+    # one of the resolver's last resorts, not a root
+    if same < 2 or same >= len(stored):
+        return
+    prefix = ("/" if found.startswith("/") else "") + "/".join(disk[:len(disk) - same])
+    if len(roots) < 64:
+        roots[tuple(stored[:len(stored) - same])] = prefix
 
 
 def resolve_lib2_path(file_path: Any, config_manager: Any = None) -> Optional[str]:
@@ -33,6 +91,16 @@ def resolve_lib2_path(file_path: Any, config_manager: Any = None) -> Optional[st
     """
     if not isinstance(file_path, str) or not file_path:
         return None
+    remembered = _remembered(file_path)
+    if remembered:
+        return remembered
+    found = _resolve_lib2_path(file_path, config_manager)
+    if found:
+        _remember(file_path, found)
+    return found
+
+
+def _resolve_lib2_path(file_path: str, config_manager: Any = None) -> Optional[str]:
     try:
         if config_manager is None:
             from core.settings import config_manager as _cm
@@ -177,12 +245,22 @@ def resolve_lib2_ancestor(file_path: Any, config_manager: Any = None) -> Optiona
 
 def _populated(path: str) -> bool:
     """An empty directory is what an unmounted share's mount point looks like,
-    so it is no evidence that the storage behind it is reachable."""
+    so it is no evidence that the storage behind it is reachable. SoulSync's
+    own hidden staging folder doesn't count (it can be created on the bare
+    mount point while the share is away), nor does the system's junk. Any
+    other entry does, a dotfile too: a ``.mounted`` marker is exactly the
+    evidence a user leaves for this."""
     try:
         with os.scandir(path) as entries:
-            return any(True for _ in entries)
+            return any(entry.name not in _NOT_EVIDENCE and not entry.name.startswith("._")
+                       for entry in entries)
     except OSError:
         return False
+
+
+#: entries a bare mount point can hold without the share behind it
+_NOT_EVIDENCE = frozenset({".soulsync_atomic_staging", ".DS_Store", ".Trashes",
+                           ".AppleDouble", ".Spotlight-V100", ".fseventsd"})
 
 
 def _library_base_dirs(config_manager: Any = None) -> list:

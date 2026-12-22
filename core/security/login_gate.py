@@ -14,6 +14,7 @@ from __future__ import annotations
 # GET endpoints the login screen itself needs before auth.
 _ALLOWED_GET = frozenset({
     '/api/profiles/current',         # how the frontend detects login state
+    '/player/screensaver-embed',     # the apps' screensaver: static scenes and art only
     '/api/setup/status',             # first-run check runs before the login screen
     '/api/auth/recovery-question',   # forgot-password: fetch the security question
     '/api/auth/plex/available',      # sign in with plex: show the button or not
@@ -29,6 +30,7 @@ _ALLOWED_POST = frozenset({
     '/api/auth/recovery-reset',      # forgot-password: answer + set a new password
     '/api/auth/plex/start',          # sign in with plex: the pin, bound to this session
     '/api/auth/plex/check',          # sign in with plex: poll it, sign in on approval
+    '/api/auth/plex/home',           # sign in with plex: the plex home user picked (#2612)
 })
 
 

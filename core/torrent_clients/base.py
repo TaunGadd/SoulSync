@@ -125,6 +125,33 @@ class TorrentStatus:
     # path). content_path / save_path still name the old place until it is
     # done, so nothing should be read from them yet (#2176).
     moving: bool = False
+    # when the client added it, epoch seconds. None when the client doesn't
+    # say (aria2). the games stall clock starts from it for a download that
+    # was already stuck before the clock was stored
+    added_on: Optional[float] = None
+
+
+def top_name(path) -> str:
+    """the first part of a path inside a torrent ("Show.S01/e01.mkv" ->
+    "Show.S01"), for the orphaned downloads cleanup's inventory"""
+    parts = [p for p in str(path or "").replace("\\", "/").split("/") if p]
+    return parts[0] if parts else ""
+
+
+def inventory_entry(save_path, names, extra_paths=(), *, complete=False, name="", missing=False) -> dict:
+    """one torrent in a client's inventory: where it is, the top-level names
+    it owns in that folder, any other folder it uses (incomplete), and whether
+    it's finished (its files must then be in its folder)"""
+    return {"save_path": save_path or "", "names": sorted({n for n in names if n}),
+            "paths": [p for p in extra_paths if p], "complete": bool(complete), "name": name or "",
+            # the client itself says it's in error or its files are gone
+            "missing": bool(missing)}
+
+
+# Adapters may also offer ``inventory()`` (sync): {"paths": [every folder the
+# client itself uses: default save, temp or incomplete, category folders],
+# "torrents": [inventory_entry(...)]}, or None when any part of it can't be
+# read. The orphaned downloads cleanup (#2502) judges nothing without it.
 
 
 class AdoptedRef(str):

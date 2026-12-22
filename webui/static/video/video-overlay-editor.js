@@ -72,12 +72,16 @@
         tvmaze: { label: 'TVmaze rating', cat: 'Ratings', num: true, fmt: function (v) { return v == null ? null : 'TVmaze ' + (Math.round(v * 10) / 10); } },
         anilist: { label: 'AniList score', cat: 'Ratings', num: true, fmt: function (v) { return v == null ? null : 'AniList ' + Math.round(v); } },
         content_rating: { label: 'Content rating', cat: 'Details', opts: ['G', 'PG', 'PG-13', 'R', 'NC-17', 'TV-Y', 'TV-PG', 'TV-14', 'TV-MA'], fmt: function (v) { return v ? up(v) : null; } },
-        status: { label: 'Status', cat: 'Details', opts: ['Returning', 'Ended', 'Released', 'Upcoming', 'Canceled'], fmt: function (v) {
+        // mirrors core/video/overlays/fields._status. Airing: a season mid-run,
+        // worked out by the server from the episodes' air dates (#2493)
+        status: { label: 'Status', cat: 'Details', opts: ['Airing', 'Returning', 'Upcoming', 'Ended', 'Canceled', 'Released'], fmt: function (v) {
             if (!v) return null; var s = String(v).toLowerCase();
+            if (s.indexOf('airing') > -1) return 'Airing';
             if (s.indexOf('cancel') > -1) return 'Canceled'; if (s.indexOf('end') > -1) return 'Ended';
             if (s.indexOf('continu') > -1 || s.indexOf('return') > -1) return 'Returning';
             if (s.indexOf('releas') > -1) return 'Released';
-            if (s.indexOf('upcom') > -1 || s.indexOf('announc') > -1 || s.indexOf('production') > -1) return 'Upcoming'; return up(v); } },
+            if (['upcom', 'announc', 'production', 'planned', 'pilot', 'rumor'].some(function (w) { return s.indexOf(w) > -1; })) return 'Upcoming';
+            return up(v); } },
         year: { label: 'Year', cat: 'Details', num: true, fmt: function (v) { return v == null ? null : String(v); } },
         runtime: { label: 'Runtime', cat: 'Details', num: true, fmt: function (v) {
             if (v == null) return null; var h = Math.floor(v / 60), m = v % 60; return h ? (h + 'h' + (m ? ' ' + m + 'm' : '')) : (m + 'm'); } },
@@ -374,6 +378,8 @@
                     '<h1 class="voe-gallery-title">Overlay Templates</h1>' +
                     '<p class="voe-gallery-sub">Design badge &amp; artwork overlays on a canvas — resolution, ratings, logos, text — then reuse them across your library. Positions are relative, so one template fits every poster.</p>' +
                 '</div>' +
+                // the running job, or the last one's outcome (#2718)
+                '<div class="voe-run" data-voe-run hidden></div>' +
                 '<div class="voe-studio-settings">' +
                     '<div class="voe-studio-panel voe-studio-panel--assign">' +
                         '<div class="voe-studio-panel-h">Overlay settings' +
@@ -398,6 +404,129 @@
         overlay.querySelector('[data-voe-cleanup]').addEventListener('click', startStudioCleanup);
         loadGallery();
         renderStudioSettings();
+        watchRun();
+    }
+
+    // ── the run, on the page itself (#2718) ────────────────────────────────────
+    // a run goes on after its dialog closes: the page shows it while it runs
+    // (what it's on, how far, the counts, about how long is left), lets it be
+    // stopped, and keeps the last run's outcome with its failures to retry.
+    var runPoll = null, runWasGoing = false, runFailuresOpen = false;
+    function runGoing(s) { return !!(s && (s.running || s.phase === 'starting' || s.phase === 'cancelling')); }
+    function watchRun() {
+        if (runPoll) { clearInterval(runPoll); runPoll = null; }
+        runWasGoing = false;
+        tickRun();
+    }
+    function tickRun() {
+        var host = overlay && overlay.querySelector('[data-voe-run]');
+        if (!host) { if (runPoll) { clearInterval(runPoll); runPoll = null; } return; }
+        api('GET', '/api/video/overlays/apply/status').then(function (s) {
+            if (!document.body.contains(host)) return;
+            var going = runGoing(s);
+            renderRun(host, s);
+            if (runWasGoing && !going) {
+                // the end of a run, told even with its dialog closed (the dialog says it itself)
+                if (!document.querySelector('.voe-apply-modal')) {
+                    if (s.phase === 'error') toast('Overlay run failed: ' + (s.error || ''), 'error');
+                    else if (s.phase === 'cancelled') toast('Overlay run stopped · ' + (s.done || 0) + ' of ' + (s.total || 0) + ' done', 'info');
+                    else toast(_modeVerb(s.mode, false) + ' · ' + (s.applied || 0) + ' done' +
+                        (s.failed ? ', ' + s.failed + ' failed' : ''), s.failed ? 'warning' : 'success');
+                    document.dispatchEvent(new CustomEvent('soulsync:video-overlays-applied'));
+                }
+            }
+            runWasGoing = going;
+            if (going && !runPoll) runPoll = setInterval(tickRun, 1000);
+            if (!going && runPoll) { clearInterval(runPoll); runPoll = null; }
+        }).catch(function () {});
+    }
+    function _num(n) { return (n || 0).toLocaleString(); }
+    function _when(ts) {
+        if (!ts) return '';
+        var d = new Date(ts * 1000), today = new Date();
+        var t = d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+        return d.toDateString() === today.toDateString() ? t : d.toLocaleDateString([], { month: 'short', day: 'numeric' }) + ', ' + t;
+    }
+    function _left(s) {
+        // about how long is left, once there's enough to go on
+        if (!s.started_at || !s.total || (s.done || 0) < 10) return '';
+        var spent = Date.now() / 1000 - s.started_at;
+        if (spent < 10) return '';
+        var secs = Math.round(spent / s.done * (s.total - s.done));
+        if (secs < 60) return 'less than a minute left';
+        var mins = Math.round(secs / 60);
+        return mins < 60 ? 'about ' + mins + ' min left' : 'about ' + Math.floor(mins / 60) + ' h ' + (mins % 60) + ' min left';
+    }
+    function _counts(s) {
+        var parts = [_num(s.applied) + ' applied'];
+        if (s.mode === 'apply' || !s.mode) parts.push(_num(s.skipped) + ' unchanged');
+        parts.push('<span class="' + (s.failed ? 'voe-run-bad' : '') + '">' + _num(s.failed) + ' failed</span>');
+        return parts.join(' · ');
+    }
+    function renderRun(host, s) {
+        var going = runGoing(s);
+        var finished = s && (s.phase === 'done' || s.phase === 'cancelled' || s.phase === 'error');
+        if (!going && !finished) { host.hidden = true; host.innerHTML = ''; return; }
+        host.hidden = false;
+        if (going) {
+            var pct = s.total ? Math.min(100, Math.round((s.done || 0) / s.total * 100)) : 0;
+            var head = s.phase === 'cancelling' ? 'Stopping after this one…'
+                : !s.total ? 'Preparing — finding what to ' + (s.mode === 'apply' ? 'overlay' : s.mode) + '…'
+                : _num(s.done) + ' of ' + _num(s.total) + ' · ' + pct + '%';
+            host.innerHTML =
+                '<div class="voe-run-top"><span class="voe-run-live" aria-hidden="true"></span>' +
+                    '<span class="voe-run-t">' + _modeVerb(s.mode, true) + ' overlays</span>' +
+                    '<span class="voe-run-head" role="status">' + head + '</span>' +
+                    '<span class="voe-spacer"></span>' +
+                    '<button class="voe-btn voe-btn--ghost" data-run-details>View details</button>' +
+                    (s.phase === 'cancelling' ? '' : '<button class="voe-btn" data-run-cancel>Cancel run</button>') +
+                '</div>' +
+                '<div class="voe-apply-bar"><div class="voe-apply-bar-fill" style="width:' + (s.total ? pct : 4) + '%"></div></div>' +
+                '<div class="voe-run-sub">' + (s.title ? '<span class="voe-run-now">' + esc(s.title) + '</span> · ' : '') +
+                    _counts(s) + (_left(s) ? ' · ' + _left(s) : '') + '</div>';
+            host.querySelector('[data-run-details]').addEventListener('click', openApplyDialog);
+            var cancel = host.querySelector('[data-run-cancel]');
+            if (cancel) cancel.addEventListener('click', function () {
+                confirmDialog('Cancel this overlay run?', 'It stops after the title it\'s on. Posters already done keep their overlays; run it again to finish the rest.', 'Cancel run', function () {
+                    api('POST', '/api/video/overlays/apply/cancel').then(tickRun).catch(function () { toast('Could not cancel', 'error'); });
+                });
+            });
+            return;
+        }
+        var failures = s.failures || [];
+        var outcome = s.phase === 'error' ? 'Last run failed' + (s.error ? ': ' + esc(s.error) : '')
+            : s.phase === 'cancelled' ? 'Last run stopped at ' + _num(s.done) + ' of ' + _num(s.total)
+            : 'Last run · ' + _modeVerb(s.mode, false);
+        host.innerHTML =
+            '<div class="voe-run-top">' +
+                '<span class="voe-run-t">' + outcome + '</span>' +
+                '<span class="voe-run-head">' + (s.finished_at ? 'finished ' + _when(s.finished_at) : '') + '</span>' +
+                '<span class="voe-spacer"></span>' +
+                (failures.length ? '<button class="voe-btn voe-btn--ghost" data-run-fails>' + (runFailuresOpen ? 'Hide failures' : 'Show failures') + '</button>' +
+                    '<button class="voe-btn" data-run-retry-all>Retry failed</button>' : '') +
+            '</div>' +
+            '<div class="voe-run-sub">' + _counts(s) + '</div>' +
+            (failures.length && runFailuresOpen ?
+                '<ul class="voe-run-fails">' + failures.map(function (f, i) {
+                    return '<li><span class="voe-run-fail-t">' + esc(f.title || (f.kind + ' ' + f.item_id)) + '</span>' +
+                        '<span class="voe-run-fail-r">' + esc(f.reason || '') + '</span>' +
+                        '<button class="voe-btn voe-btn--ghost" data-run-retry="' + i + '">Retry</button></li>';
+                }).join('') + (s.failed > failures.length ? '<li class="voe-run-more">and ' + _num(s.failed - failures.length) + ' more (only the first ' + failures.length + ' are kept)</li>' : '') + '</ul>' : '');
+        var retry = function (list) {
+            api('POST', '/api/video/overlays/apply', { items: list.map(function (f) { return { kind: f.kind, item_id: f.item_id }; }) })
+                .then(function (r) {
+                    if (!r || !r.ok) { toast((r && r.error) || 'Could not start', 'error'); return; }
+                    tickRun();
+                })
+                .catch(function () { toast('A run is already going', 'error'); });
+        };
+        var fails = host.querySelector('[data-run-fails]');
+        if (fails) fails.addEventListener('click', function () { runFailuresOpen = !runFailuresOpen; renderRun(host, s); });
+        var all = host.querySelector('[data-run-retry-all]');
+        if (all) all.addEventListener('click', function () { retry(failures); });
+        host.querySelectorAll('[data-run-retry]').forEach(function (b) {
+            b.addEventListener('click', function () { retry([failures[+b.getAttribute('data-run-retry')]]); });
+        });
     }
 
     // Fill the studio's quick overlay-settings panel (same scope cards + wiring as
@@ -465,7 +594,9 @@
         return '<div class="voe-apply-card' + (on ? ' voe-apply-card--on' : '') + '" data-apply-card="' + scope + '">' +
             '<div class="voe-apply-card-h">' +
                 '<span class="voe-apply-card-name">' + esc(label) + '</span>' +
-                '<button class="voe-toggle' + (on ? ' voe-toggle--on' : '') + '" data-apply-en="' + scope + '" aria-label="Enable overlays for ' + esc(label) + '"></button>' +
+                // the state in words too, not only the switch's colour (#2717)
+                '<span class="voe-apply-state" data-apply-state>' + (on ? 'On' : 'Off') + '</span>' +
+                '<button class="voe-toggle' + (on ? ' voe-toggle--on' : '') + '" data-apply-en="' + scope + '" role="switch" aria-checked="' + (on ? 'true' : 'false') + '" aria-label="Overlays for ' + esc(label) + '"></button>' +
             '</div>' +
             '<select class="voe-input" data-apply-tpl="' + scope + '"' + (pool.length ? '' : ' disabled') + '>' + opts + '</select>' +
             (pool.length ? '' : '<div class="voe-apply-card-empty">No ' + esc(want) + ' templates yet — design one first.</div>') +
@@ -497,8 +628,13 @@
         root.querySelectorAll('[data-apply-en]').forEach(function (btn) {
             btn.addEventListener('click', function () {
                 var on = btn.classList.toggle('voe-toggle--on');
+                btn.setAttribute('aria-checked', on ? 'true' : 'false');
                 var card = btn.closest('[data-apply-card]');
-                if (card) card.classList.toggle('voe-apply-card--on', on);
+                if (card) {
+                    card.classList.toggle('voe-apply-card--on', on);
+                    var state = card.querySelector('[data-apply-state]');
+                    if (state) state.textContent = on ? 'On' : 'Off';
+                }
                 saveAssign(root, btn.getAttribute('data-apply-en'));
             });
         });
@@ -734,6 +870,7 @@
             .then(function (r) {
                 if (!r || !r.ok) { toast((r && r.error) || 'Could not start', 'error'); _applyBtns(back).forEach(function (b) { b.disabled = false; }); return; }
                 applyPollTimer = setInterval(function () { pollApply(back); }, 700);
+                tickRun();   // and on the page behind it
             })
             .catch(function () { toast('Could not start', 'error'); _applyBtns(back).forEach(function (b) { b.disabled = false; }); });
     }
@@ -781,7 +918,10 @@
             '<div class="voe-card-canvas">' +
                 '<span class="voe-card-empty-ic">🎬</span>' +
                 '<img class="voe-card-thumb" src="/api/video/overlays/templates/' + t.id + '/thumb?v=' + encodeURIComponent(t.updated_at || '') + '"' +
-                ' alt="" loading="lazy" onload="this.classList.add(\'voe-card-thumb--on\')" onerror="this.remove()">' +
+                ' alt="" title="On a poster from your library, with sample values where that title has none (On real titles in the editor shows its own data)"' +
+                ' loading="lazy" onload="this.classList.add(\'voe-card-thumb--on\')" onerror="this.remove()">' +
+                // said on the card, not only in a tooltip (#2495)
+                '<span class="voe-card-sample">Sample values</span>' +
                 '<div class="voe-card-actions">' +
                     '<div class="voe-card-act" data-voe-dupe="' + t.id + '" title="Duplicate">' + I.copy + '</div>' +
                     '<div class="voe-card-act voe-card-act--danger" data-voe-del="' + t.id + '" data-voe-delname="' + esc(t.name) + '" title="Delete">' + I.trash + '</div>' +
@@ -1025,11 +1165,23 @@
 
     // Render the current (unsaved) template onto several real library posters so you
     // can check it holds across varying data — different resolutions, missing ratings.
+    // Real data by default (#2495): each title's own values only, a badge it has no
+    // value for left off, the way apply writes it. Sample values fill the gaps to
+    // show the whole design instead.
+    var FS_SUB = {
+        real: 'their own data, as it gets written to your server',
+        sample: 'sample values fill what a title doesn\u2019t have'
+    };
     function openFilmstrip() {
+        var mode = 'real';
         var back = document.createElement('div');
         back.className = 'voe-confirm-back';
         back.innerHTML = '<div class="voe-starter-modal voe-filmstrip-modal">' +
-            '<div class="voe-starter-h">On real titles <span class="voe-fs-sub">your template on random library posters</span></div>' +
+            '<div class="voe-starter-h">On real titles <span class="voe-fs-sub" data-fs-sub>' + FS_SUB.real + '</span></div>' +
+            '<div class="voe-fs-modes" role="group" aria-label="Values">' +
+                '<button class="voe-btn voe-btn--on" data-fs-mode="real" aria-pressed="true">Real data</button>' +
+                '<button class="voe-btn" data-fs-mode="sample" aria-pressed="false">Sample values</button>' +
+            '</div>' +
             '<div class="voe-filmstrip" data-voe-fs></div>' +
             '<div class="voe-confirm-row"><button class="voe-btn" data-fs-more>' + I.dice + ' Shuffle</button>' +
             '<button class="voe-btn voe-btn--primary" data-fs-close>Done</button></div></div>';
@@ -1039,7 +1191,7 @@
         function load() {
             var strip = back.querySelector('[data-voe-fs]');
             strip.innerHTML = '<div class="voe-fs-loading">Rendering on your library…</div>';
-            api('POST', '/api/video/overlays/preview/filmstrip', { definition: definition(), n: 5 }).then(function (d) {
+            api('POST', '/api/video/overlays/preview/filmstrip', { definition: definition(), n: 5, real: mode === 'real' }).then(function (d) {
                 var frames = (d && d.frames) || [];
                 strip.innerHTML = frames.length ? frames.map(function (f) {
                     return '<figure class="voe-fs-card"><img src="' + f.data_uri + '" alt="" loading="lazy">' +
@@ -1049,7 +1201,17 @@
         }
         back.addEventListener('click', function (e) {
             if (e.target === back || e.target.closest('[data-fs-close]')) { done(); return; }
-            if (e.target.closest('[data-fs-more]')) load();
+            if (e.target.closest('[data-fs-more]')) { load(); return; }
+            var pick = e.target.closest('[data-fs-mode]');
+            if (pick && pick.getAttribute('data-fs-mode') !== mode) {
+                mode = pick.getAttribute('data-fs-mode');
+                back.querySelectorAll('[data-fs-mode]').forEach(function (b) {
+                    var on = b.getAttribute('data-fs-mode') === mode;
+                    b.classList.toggle('voe-btn--on', on); b.setAttribute('aria-pressed', on ? 'true' : 'false');
+                });
+                back.querySelector('[data-fs-sub]').textContent = FS_SUB[mode];
+                load();
+            }
         });
         load();
     }
@@ -1263,6 +1425,8 @@
                         '<button class="voe-btn voe-icon-btn" data-voe-random title="Surprise me — a random title">' + I.dice + '</button>' +
                         '<button class="voe-btn" data-voe-sampledata>' + I.info + ' Sample data ' + I.chev + '</button>' +
                         '<button class="voe-btn voe-icon-btn" data-voe-filmstrip title="Preview on real titles">' + I.film + '</button>' +
+                        '<button class="voe-btn' + (renderedPreview() ? ' voe-btn--on' : '') + '" data-voe-rendered aria-pressed="' + (renderedPreview() ? 'true' : 'false') + '"' +
+                            ' title="Show the poster as it gets written: layers whose rule doesn\u2019t match, and badges with nothing to show, are hidden">' + I.eye + ' Rendered</button>' +
                         '<div class="voe-zoomctl">' +
                             '<button class="voe-btn voe-icon-btn" data-voe-zoomout title="Zoom out (−)">&minus;</button>' +
                             '<button class="voe-btn voe-zoomlabel" data-voe-zoomlabel data-voe-zoomfit title="Reset zoom (0)">100%</button>' +
@@ -1305,6 +1469,7 @@
         overlay.querySelector('[data-voe-preview]').addEventListener('click', function (e) { openPreviewPop(e.currentTarget); });
         overlay.querySelector('[data-voe-random]').addEventListener('click', loadRandomPreview);
         overlay.querySelector('[data-voe-filmstrip]').addEventListener('click', openFilmstrip);
+        overlay.querySelector('[data-voe-rendered]').addEventListener('click', function () { setRenderedPreview(!renderedPreview()); });
         overlay.querySelector('[data-voe-sampledata]').addEventListener('click', function (e) { openSamplePop(e.currentTarget); });
         overlay.querySelector('[data-voe-undo]').addEventListener('click', undo);
         overlay.querySelector('[data-voe-redo]').addEventListener('click', redo);
@@ -1824,9 +1989,8 @@
             return;
         }
         if (l.type === 'rating_badge') {
-            var rbProv = l.provider || 'imdb';
-            var rbRaw = (ed.sample || {})[rbProv];
-            if (rbRaw == null && rbProv === 'rt_critic') rbRaw = (ed.sample || {}).rt;
+            var rbProv = ratingBadgeProvider(l);
+            var rbRaw = ratingBadgeRaw(l, ed.sample);
             var rbScore = formatRatingBadgeScore(rbProv, rbRaw, l.format || 'auto');
             el.style.transformOrigin = 'center';
             applyBadgeBg(el, l.bg);
@@ -1864,7 +2028,14 @@
             el.innerHTML = '<img src="' + esc(lsrc) + '" style="width:' + lbw + 'px;height:auto;display:block" draggable="false">';
             var lim = el.querySelector('img');
             lim.onload = function () { layoutLayer(el, l); };
+            // a status logo dropped in under the provider's own word still matches (#2490)
+            var lraw = l.field === 'status' ? (ed.sample || {}).status_raw : null;
             lim.onerror = function () {   // no pack → styled text fallback
+                if (lraw && lim.getAttribute('data-raw') !== '1') {
+                    lim.setAttribute('data-raw', '1');
+                    lim.src = '/api/video/overlays/logo/status/' + encodeURIComponent(String(lraw));
+                    return;
+                }
                 var txt = FIELDS[l.field] ? (FIELDS[l.field].fmt(lval) || String(lval)) : String(lval);
                 el.innerHTML = '<span></span>';
                 var sp = el.querySelector('span');
@@ -2114,17 +2285,36 @@
 
     // update just one layer's node in place (no full re-render → keeps inspector focus)
     // Conditional visibility — must mirror the compositor's _passes_when exactly.
+    // mirrors compositor.names_airing
+    function templateNamesAiring() {
+        return ((ed && ed.layers) || []).some(function (x) {
+            return x && x.when && x.when.field === 'status' && FIELDS.status.fmt(x.when.value) === 'Airing';
+        });
+    }
     function whenPasses(l, sample) {
         var w = l.when;
         if (!w || !w.field) return true;
         var raw = (sample || {})[w.field];
         var has = raw != null && raw !== '';
         var op = w.op || 'exists';
+        var want = w.value;
+        var rawWord = raw;
+        // one status vocabulary on both sides, like the server (#2490). a
+        // template with no rule on Airing was made before it existed: there an
+        // airing show is Returning, so its Returning banners keep showing (#2493)
+        if (w.field === 'status' && has) {
+            rawWord = (sample || {}).status_raw || raw;
+            raw = FIELDS.status.fmt(raw); want = FIELDS.status.fmt(want) || want;
+            if (raw === 'Airing' && !templateNamesAiring()) raw = 'Returning';
+        }
         if (op === 'exists') return has;
-        if (op === 'neq') return !has || String(raw).toLowerCase() !== String(w.value).toLowerCase();
+        if (op === 'neq') return !has || String(raw).toLowerCase() !== String(want).toLowerCase();
         if (!has) return false;
-        if (op === 'eq') return String(raw).toLowerCase() === String(w.value).toLowerCase();
-        if (op === 'contains') return String(raw).toLowerCase().indexOf(String(w.value).toLowerCase()) > -1;
+        if (op === 'eq') return String(raw).toLowerCase() === String(want).toLowerCase();
+        if (op === 'contains') {
+            return String(rawWord).toLowerCase().indexOf(String(w.value).toLowerCase()) > -1 ||
+                String(raw).toLowerCase().indexOf(String(want).toLowerCase()) > -1;
+        }
         var a = parseFloat(raw), b = parseFloat(w.value);
         if (isNaN(a) || isNaN(b)) return false;
         if (op === 'gt') return a > b;
@@ -2135,8 +2325,64 @@
     }
     // In the editor a conditional layer stays visible+editable, but is marked when it
     // wouldn't render for the current sample title (the burn respects the rule).
+    // Rendered preview (#2494) hides it instead, and a badge with nothing to show,
+    // the way apply skips both: the stage is the poster that gets written. The
+    // layers stay in the Layers panel, and nothing saved changes.
     function markConditional(node, l) {
-        node.classList.toggle('voe-layer--cond', !!(l.when && l.when.field) && !whenPasses(l, ed.sample));
+        var skipped = !!(l.when && l.when.field) && !whenPasses(l, ed.sample);
+        var rendered = renderedPreview();
+        node.classList.toggle('voe-layer--cond', skipped && !rendered);
+        node.classList.toggle('voe-layer--off', rendered && (skipped || layerEmpty(l)));
+    }
+    // a rating badge's provider and value, as the compositor reads them
+    // (_rating_badge_tile): its provider, else its field, else imdb, and a
+    // rotten tomatoes score under either of its two names
+    // the providers core/video/overlays/logos.rating_logo_ref has a logo for
+    var RATING_LOGO_PROVIDERS = ['rt', 'rt_critic', 'rt_audience', 'imdb', 'tmdb', 'metacritic', 'trakt', 'tvmaze', 'anilist'];
+    function ratingBadgeProvider(l) { return String(l.provider || l.field || 'imdb').trim().toLowerCase(); }
+    function ratingBadgeRaw(l, sample) {
+        var s = sample || {}, prov = ratingBadgeProvider(l), raw = s[prov];
+        if (raw == null && prov === 'rt_critic') raw = s.rt;
+        else if (raw == null && prov === 'rt') raw = s.rt_critic;
+        return raw;
+    }
+    // nothing to draw for this sample, the way the compositor skips a layer:
+    // a bound badge (or every field of a row) with no value, a title-logo
+    // image with no logo, a rating badge or star row with no score, a logo
+    // badge with no value
+    function layerEmpty(l) {
+        var sample = ed.sample || {};
+        function blank(v) { return v == null || v === ''; }
+        function none(field) { var f = FIELDS[field]; return !f || f.fmt(sample[field]) == null; }
+        if (l.type === 'row') return !(l.fields || []).some(function (k) { return !none(k); });
+        if (l.type === 'image' && l.logo) return !sample.logo_url;
+        if (l.type === 'rating_badge') {
+            // as _rating_badge_tile: no score worth showing (missing, 0, below 0,
+            // not a number), or a provider with no logo, draws nothing
+            var rbp = ratingBadgeProvider(l);
+            if (formatRatingBadgeScore(rbp, ratingBadgeRaw(l, sample), l.format || 'auto') == null) return true;
+            return RATING_LOGO_PROVIDERS.indexOf(rbp) < 0;
+        }
+        if (l.type === 'rating') {
+            var rv = sample[l.field || 'imdb'];
+            return blank(rv) || isNaN(parseFloat(rv));
+        }
+        if (l.type === 'logobadge') {
+            var lv = sample[l.field || ''];
+            return blank(lv) || (FIELDS[l.field] ? FIELDS[l.field].fmt(lv) == null : false);
+        }
+        if (l.binding && l.binding.field) return none(l.binding.field);
+        return false;
+    }
+    var RENDERED_KEY = 'voe:rendered-preview';
+    function renderedPreview() {
+        try { return localStorage.getItem(RENDERED_KEY) === '1'; } catch (e) { return false; }
+    }
+    function setRenderedPreview(on) {
+        try { localStorage.setItem(RENDERED_KEY, on ? '1' : '0'); } catch (e) { /* private mode */ }
+        var btn = overlay && overlay.querySelector('[data-voe-rendered]');
+        if (btn) { btn.classList.toggle('voe-btn--on', on); btn.setAttribute('aria-pressed', on ? 'true' : 'false'); }
+        ed.layers.forEach(function (l) { refreshLayer(l.id); });
     }
 
     function refreshLayer(id) {

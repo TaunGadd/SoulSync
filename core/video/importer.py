@@ -26,7 +26,7 @@ import threading
 import uuid
 from typing import Any, Callable
 
-from core.video import organization
+from core.video import hardlinks, organization
 from core.video.download_pipeline import basename_of
 from core.video.library_paths import quality_full
 from core.video.quality_eval import resolution_rank
@@ -337,7 +337,9 @@ def plan_import(dl: dict, src_path: str, *, list_dir: Callable, probe: dict | No
                 locked: bool = False,
                 absolute_of: Callable[[Any, Any], Any] | None = None,
                 series_type: str | None = None,
-                want_titles: Any = None) -> dict:
+                want_titles: Any = None,
+                language_profile: dict | None = None,
+                subtitle_fetch_languages: Any = ()) -> dict:
     """Decide what to do with a finished download. Returns one of:
 
       {"action": "import",  "dest": {...}, "quality_label": str}
@@ -404,11 +406,15 @@ def plan_import(dl: dict, src_path: str, *, list_dir: Callable, probe: dict | No
             # it spans; a date-named daily file matches on the episode's air date.
             if parsed.get("episode") is not None:
                 span_end = parsed.get("episode_end") or parsed.get("episode")
-                numbering_ok = (parsed.get("season") == ctx.get("season")
+                season_ok = (parsed.get("season") is None
+                             or parsed.get("season") == ctx.get("season"))
+                numbering_ok = (season_ok
                                 and parsed.get("episode") <= ctx.get("episode") <= span_end)
                 from core.video.numbering import ctx_alt
                 alt = ctx_alt(ctx)
-                alt_ok = bool(alt and parsed.get("season") == alt[0]
+                alt_season_ok = bool(alt and (parsed.get("season") is None
+                                              or parsed.get("season") == alt[0]))
+                alt_ok = bool(alt_season_ok
                               and parsed.get("episode") <= alt[1] <= span_end)
                 if alt and len(alt) > 2 and alt[2]:
                     # the wished number is another episode in the scene's
@@ -434,7 +440,8 @@ def plan_import(dl: dict, src_path: str, *, list_dir: Callable, probe: dict | No
                     from core.video.release_parse import title_region_year
                     want_year = _as_int(ctx.get("year"))
                     rel_year = title_region_year(parsed.get("title"))
-                    if tv_year_mismatch(rel_year, want_year):
+                    if tv_year_mismatch(rel_year, want_year,
+                                        want_title=want_titles or ctx.get("title")):
                         return _reject("Release is from %s, not %s (%s)"
                                        % (rel_year, ctx.get("title") or "this show", want_year))
     else:
@@ -454,6 +461,22 @@ def plan_import(dl: dict, src_path: str, *, list_dir: Callable, probe: dict | No
             if floor and 0 < dur < floor:
                 return _reject("Runtime is only %d min — looks like a sample/clip, not the %s"
                                % (int(dur // 60), scope), bad_release=True)
+            # #2556: the profile's language check, off the file's own tracks.
+            # a miss isn't filed: blocklisted, the wish stays, the file waits
+            # on the Import page
+            if language_profile:
+                from core.video.language_check import check as language_check
+                from core.video.language_check import sidecar_languages
+                try:
+                    beside = list_dir(os.path.dirname(src_path)) or []
+                except Exception:   # noqa: BLE001 - no listing: no sidecars
+                    beside = []
+                ok, why, _outcome = language_check(
+                    language_profile, probe,
+                    sidecars=sidecar_languages(src_path, [str(n) for n in beside]),
+                    fetch_languages=subtitle_fetch_languages or ())
+                if not ok:
+                    return _reject(why, bad_release=True)
         # Trust the FILE over the (often lying) scene name: real resolution always,
         # real codec only when the name didn't carry one.
         parsed = dict(parsed)
@@ -685,7 +708,12 @@ def run_import(dl: dict, src_path: str, *, fs: Any, prober: Callable | None = No
     # re-download) and left the seeding cleanup deleting nothing. radarr does
     # the same: torrents are copied while they seed.
     is_torrent = str(dl.get("source") or "").lower() == "torrent"
-    move_mode = settings.get("transfer_mode") == "move" and not is_torrent
+    # a manual import from a title's page (#2793) says how the file goes in:
+    # "keep" leaves the original where it is (a hardlink where the disk allows,
+    # else a copy), "move" moves it. no choice: the setting, as for a download
+    transfer = _manual_transfer(dl)
+    keep_source = is_torrent or transfer == "keep"
+    move_mode = (transfer == "move" or settings.get("transfer_mode") == "move") and not keep_source
     try:
         fs.makedirs(dest["dir"])
         replace_path = plan.get("replace_path")
@@ -697,20 +725,29 @@ def run_import(dl: dict, src_path: str, *, fs: Any, prober: Callable | None = No
             except Exception:   # noqa: BLE001 - a failed pre-recycle falls through to copy error/manual import
                 pass
         linked = False
+        link_info = None
         if move_mode:
             fs.move(src_path, dest["path"])
-        elif is_torrent and settings.get("torrent_hardlinks", True) and hasattr(fs, "link"):
+        elif keep_source and (transfer == "keep" or settings.get("torrent_hardlinks", True)) \
+                and hasattr(fs, "link"):
             # the library and the seeding torrent share one file on disk
             # (radarr's hardlinks). safe because nothing writes into a library
             # video in place: renames and moves keep the link. a link can't
-            # cross drives or every share: then it's a copy, as before.
+            # cross mounts (two docker volumes on one disk too) or every share:
+            # then it's a copy, and that is said where the user sees it (#2763)
+            link_error = None
             try:
                 fs.link(src_path, dest["path"])
                 linked = True
             except OSError as e:
-                logger.info("video import: couldn't hardlink %s (%s), copying it",
-                            os.path.basename(str(src_path)), e)
+                link_error = e
                 fs.copy(src_path, dest["path"])
+            # after the link or the copy, never inside its try: a failure
+            # here must not turn a made link into a copy over it
+            try:
+                link_info = hardlinks.note_result(src_path, dest["path"], linked, link_error)
+            except Exception:   # noqa: BLE001 - a status line, never the import
+                logger.debug("video import: couldn't note the hardlink result", exc_info=True)
         else:
             fs.copy(src_path, dest["path"])
         if settings.get("carry_subtitles", True):
@@ -732,6 +769,11 @@ def run_import(dl: dict, src_path: str, *, fs: Any, prober: Callable | None = No
         logger.info("video import: hardlinked %s into the library (the torrent seeds the same file)",
                     os.path.basename(str(dest["path"])))
     patch = {"status": "completed", "progress": 100.0, "dest_path": dest["path"],
+             # how the file went in, for the download row (#2763)
+             "import_note": _transfer_note(move_mode, keep_source, linked, link_info, settings,
+                                           kept=transfer == "keep"),
+             # transient: the organizer keeps the link outcome for the settings row
+             "_hardlink": link_info if is_torrent else None,
              "quality_label": plan.get("quality_label") or dl.get("quality_label"),
              # transient (underscore = stripped by update_video_download): lets the
              # monitor fire the 'Quality Upgrade Landed' event trigger
@@ -742,9 +784,43 @@ def run_import(dl: dict, src_path: str, *, fs: Any, prober: Callable | None = No
     # Copy mode reclaims the download copy UNLESS it's a torrent (keep seeding);
     # move mode already relocated it. Deferred: the caller removes the source only
     # AFTER the completed row is persisted (see docstring).
-    if not move_mode and not is_torrent:
+    if not move_mode and not keep_source:
         patch["_cleanup_source"] = src_path
     return patch
+
+
+def _manual_transfer(dl: dict) -> str | None:
+    """"keep" or "move" when a manual import (#2793) chose, else None"""
+    ctx = dl.get("search_ctx")
+    if not isinstance(ctx, dict):
+        try:
+            ctx = json.loads(ctx or "{}")
+        except (TypeError, ValueError):
+            return None
+    value = str((ctx or {}).get("transfer") or "").lower() if isinstance(ctx, dict) else ""
+    return value if value in ("keep", "move") else None
+
+
+def _transfer_note(move_mode: bool, is_torrent: bool, linked: bool, link_info: dict | None,
+                   settings: dict, *, kept: bool = False) -> str:
+    """the download row's note on how the file went into the library (#2763)"""
+    if move_mode:
+        return hardlinks.transfer_note("move", "Moved into the library.")
+    if kept:
+        return hardlinks.transfer_note(
+            "hardlink" if linked else "copy",
+            "Hardlinked: the original stays where it was." if linked
+            else "Copied: the original stays where it was.")
+    if linked:
+        return hardlinks.transfer_note("hardlink", (link_info or {}).get("message") or
+                                       "Hardlinked: one file on disk under two names.")
+    if is_torrent:
+        if link_info:
+            return hardlinks.transfer_note("copy", "Copied. " + (link_info.get("message") or ""))
+        return hardlinks.transfer_note(
+            "copy", "Copied: the torrent keeps seeding its own copy"
+            + (" (hardlinks are off in Settings)." if not settings.get("torrent_hardlinks", True) else "."))
+    return hardlinks.transfer_note("copy", "Copied into the library, then the download copy is removed.")
 
 
 _UMASK_LOCK = threading.Lock()
