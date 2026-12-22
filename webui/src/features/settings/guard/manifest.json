@@ -590,6 +590,40 @@
       "asked": "http://guard.example:4321",
       "shows": ["flaresolverr.url"]
     },
+    "#jackett-url": {
+      "sel": "#jackett-url",
+      "kind": "text",
+      "sides": ["music", "video"],
+      "scenario": "music",
+      "from": "",
+      "to": "http://guard.example:4321",
+      "saves": {
+        "settings": {
+          "jackett": {
+            "url": "http://guard.example:4321"
+          }
+        }
+      },
+      "asked": "http://guard.example:4321",
+      "shows": ["jackett.url"]
+    },
+    "#jackett-api-key": {
+      "sel": "#jackett-api-key",
+      "kind": "text",
+      "sides": ["music", "video"],
+      "scenario": "music",
+      "from": "",
+      "to": "guard-secret",
+      "saves": {
+        "settings": {
+          "jackett": {
+            "api_key": "guard-secret"
+          }
+        }
+      },
+      "asked": "guard-secret",
+      "shows": ["jackett.api_key"]
+    },
     "#prowlarr-search-min-gap": {
       "sel": "#prowlarr-search-min-gap",
       "kind": "number",
@@ -982,6 +1016,23 @@
       "asked": "15",
       "shows": ["wishlist.ignore_ttl_days"]
     },
+    "#wishlist-release-filter": {
+      "sel": "#wishlist-release-filter",
+      "kind": "radiogroup",
+      "sides": ["music", "video"],
+      "scenario": "music",
+      "from": "all",
+      "to": "watchlist",
+      "saves": {
+        "settings": {
+          "wishlist": {
+            "auto_release_filter": "watchlist"
+          }
+        }
+      },
+      "asked": "watchlist",
+      "shows": ["wishlist.auto_release_filter"]
+    },
     "#music-seed-ratio": {
       "sel": "#music-seed-ratio",
       "kind": "number",
@@ -1079,11 +1130,68 @@
           {
             "method": "POST",
             "url": "/api/video/downloads/config",
-            "body": "{\"download_path\":\"/downloads\",\"movies_path\":\"/media/movies\",\"tv_path\":\"/media/tv\",\"anime_path\":\"\",\"movies_additional_paths\":[\"/media/movies2\"],\"tv_additional_paths\":[],\"youtube_path\":\"/media/youtube\",\"movies_4k_enabled\":true,\"movies_4k_path\":\"/media/movies-4k\",\"tv_4k_enabled\":false,\"tv_4k_path\":\"\",\"seed_ratio_goal\":1.5,\"seed_time_goal_hours\":0,\"seed_remove_data\":true,\"seed_mode\":\"client\",\"seed_overrides\":{},\"usenet_remove_completed\":\"history\",\"redownload_failed\":false}"
+            "body": "{\"download_path\":\"/downloads\",\"movies_path\":\"/media/movies\",\"tv_path\":\"/media/tv\",\"anime_path\":\"\",\"movies_additional_paths\":[\"/media/movies2\"],\"tv_additional_paths\":[],\"youtube_path\":\"/media/youtube\",\"movies_4k_enabled\":true,\"movies_4k_path\":\"/media/movies-4k\",\"tv_4k_enabled\":false,\"tv_4k_path\":\"\",\"seed_ratio_goal\":1.5,\"seed_time_goal_hours\":0,\"seed_remove_data\":true,\"seed_mode\":\"client\",\"seed_overrides\":{},\"usenet_remove_completed\":\"history\",\"redownload_failed\":false,\"block_unsafe_files\":true,\"slow_min_kbps\":0,\"slow_max_eta_hours\":0}"
           }
         ]
       },
       "asked": false,
+      "showsEndpoint": "/api/video/downloads/config"
+    },
+    "#video-block-unsafe": {
+      "sel": "#video-block-unsafe",
+      "kind": "checkbox",
+      "sides": ["music", "video"],
+      "scenario": "music",
+      "from": true,
+      "to": false,
+      "saves": {
+        "requests": [
+          {
+            "method": "POST",
+            "url": "/api/video/downloads/config",
+            "body": "{\"download_path\":\"/downloads\",\"movies_path\":\"/media/movies\",\"tv_path\":\"/media/tv\",\"anime_path\":\"\",\"movies_additional_paths\":[\"/media/movies2\"],\"tv_additional_paths\":[],\"youtube_path\":\"/media/youtube\",\"movies_4k_enabled\":true,\"movies_4k_path\":\"/media/movies-4k\",\"tv_4k_enabled\":false,\"tv_4k_path\":\"\",\"seed_ratio_goal\":1.5,\"seed_time_goal_hours\":0,\"seed_remove_data\":true,\"seed_mode\":\"client\",\"seed_overrides\":{},\"usenet_remove_completed\":\"history\",\"redownload_failed\":true,\"block_unsafe_files\":false,\"slow_min_kbps\":0,\"slow_max_eta_hours\":0}"
+          }
+        ]
+      },
+      "asked": false,
+      "showsEndpoint": "/api/video/downloads/config"
+    },
+    "#video-slow-floor": {
+      "sel": "#video-slow-floor",
+      "kind": "number",
+      "sides": ["music", "video"],
+      "scenario": "music",
+      "from": "0",
+      "to": "1",
+      "saves": {
+        "requests": [
+          {
+            "method": "POST",
+            "url": "/api/video/downloads/config",
+            "body": "{\"download_path\":\"/downloads\",\"movies_path\":\"/media/movies\",\"tv_path\":\"/media/tv\",\"anime_path\":\"\",\"movies_additional_paths\":[\"/media/movies2\"],\"tv_additional_paths\":[],\"youtube_path\":\"/media/youtube\",\"movies_4k_enabled\":true,\"movies_4k_path\":\"/media/movies-4k\",\"tv_4k_enabled\":false,\"tv_4k_path\":\"\",\"seed_ratio_goal\":1.5,\"seed_time_goal_hours\":0,\"seed_remove_data\":true,\"seed_mode\":\"client\",\"seed_overrides\":{},\"usenet_remove_completed\":\"history\",\"redownload_failed\":true,\"block_unsafe_files\":true,\"slow_min_kbps\":1,\"slow_max_eta_hours\":0}"
+          }
+        ]
+      },
+      "asked": "1",
+      "showsEndpoint": "/api/video/downloads/config"
+    },
+    "#video-slow-eta": {
+      "sel": "#video-slow-eta",
+      "kind": "number",
+      "sides": ["music", "video"],
+      "scenario": "music",
+      "from": "0",
+      "to": "1",
+      "saves": {
+        "requests": [
+          {
+            "method": "POST",
+            "url": "/api/video/downloads/config",
+            "body": "{\"download_path\":\"/downloads\",\"movies_path\":\"/media/movies\",\"tv_path\":\"/media/tv\",\"anime_path\":\"\",\"movies_additional_paths\":[\"/media/movies2\"],\"tv_additional_paths\":[],\"youtube_path\":\"/media/youtube\",\"movies_4k_enabled\":true,\"movies_4k_path\":\"/media/movies-4k\",\"tv_4k_enabled\":false,\"tv_4k_path\":\"\",\"seed_ratio_goal\":1.5,\"seed_time_goal_hours\":0,\"seed_remove_data\":true,\"seed_mode\":\"client\",\"seed_overrides\":{},\"usenet_remove_completed\":\"history\",\"redownload_failed\":true,\"block_unsafe_files\":true,\"slow_min_kbps\":0,\"slow_max_eta_hours\":1}"
+          }
+        ]
+      },
+      "asked": "1",
       "showsEndpoint": "/api/video/downloads/config"
     },
     "#video-monitor-specials": {
@@ -1136,7 +1244,7 @@
           {
             "method": "POST",
             "url": "/api/video/downloads/config",
-            "body": "{\"download_path\":\"/downloads\",\"movies_path\":\"/media/movies\",\"tv_path\":\"/media/tv\",\"anime_path\":\"\",\"movies_additional_paths\":[\"/media/movies2\"],\"tv_additional_paths\":[],\"youtube_path\":\"/media/youtube\",\"movies_4k_enabled\":true,\"movies_4k_path\":\"/media/movies-4k\",\"tv_4k_enabled\":false,\"tv_4k_path\":\"\",\"seed_ratio_goal\":1.6,\"seed_time_goal_hours\":0,\"seed_remove_data\":true,\"seed_mode\":\"client\",\"seed_overrides\":{},\"usenet_remove_completed\":\"history\",\"redownload_failed\":true}"
+            "body": "{\"download_path\":\"/downloads\",\"movies_path\":\"/media/movies\",\"tv_path\":\"/media/tv\",\"anime_path\":\"\",\"movies_additional_paths\":[\"/media/movies2\"],\"tv_additional_paths\":[],\"youtube_path\":\"/media/youtube\",\"movies_4k_enabled\":true,\"movies_4k_path\":\"/media/movies-4k\",\"tv_4k_enabled\":false,\"tv_4k_path\":\"\",\"seed_ratio_goal\":1.6,\"seed_time_goal_hours\":0,\"seed_remove_data\":true,\"seed_mode\":\"client\",\"seed_overrides\":{},\"usenet_remove_completed\":\"history\",\"redownload_failed\":true,\"block_unsafe_files\":true,\"slow_min_kbps\":0,\"slow_max_eta_hours\":0}"
           }
         ]
       },
@@ -1155,7 +1263,7 @@
           {
             "method": "POST",
             "url": "/api/video/downloads/config",
-            "body": "{\"download_path\":\"/downloads\",\"movies_path\":\"/media/movies\",\"tv_path\":\"/media/tv\",\"anime_path\":\"\",\"movies_additional_paths\":[\"/media/movies2\"],\"tv_additional_paths\":[],\"youtube_path\":\"/media/youtube\",\"movies_4k_enabled\":true,\"movies_4k_path\":\"/media/movies-4k\",\"tv_4k_enabled\":false,\"tv_4k_path\":\"\",\"seed_ratio_goal\":1.5,\"seed_time_goal_hours\":1,\"seed_remove_data\":true,\"seed_mode\":\"client\",\"seed_overrides\":{},\"usenet_remove_completed\":\"history\",\"redownload_failed\":true}"
+            "body": "{\"download_path\":\"/downloads\",\"movies_path\":\"/media/movies\",\"tv_path\":\"/media/tv\",\"anime_path\":\"\",\"movies_additional_paths\":[\"/media/movies2\"],\"tv_additional_paths\":[],\"youtube_path\":\"/media/youtube\",\"movies_4k_enabled\":true,\"movies_4k_path\":\"/media/movies-4k\",\"tv_4k_enabled\":false,\"tv_4k_path\":\"\",\"seed_ratio_goal\":1.5,\"seed_time_goal_hours\":1,\"seed_remove_data\":true,\"seed_mode\":\"client\",\"seed_overrides\":{},\"usenet_remove_completed\":\"history\",\"redownload_failed\":true,\"block_unsafe_files\":true,\"slow_min_kbps\":0,\"slow_max_eta_hours\":0}"
           }
         ]
       },
@@ -1174,7 +1282,7 @@
           {
             "method": "POST",
             "url": "/api/video/downloads/config",
-            "body": "{\"download_path\":\"/downloads\",\"movies_path\":\"/media/movies\",\"tv_path\":\"/media/tv\",\"anime_path\":\"\",\"movies_additional_paths\":[\"/media/movies2\"],\"tv_additional_paths\":[],\"youtube_path\":\"/media/youtube\",\"movies_4k_enabled\":true,\"movies_4k_path\":\"/media/movies-4k\",\"tv_4k_enabled\":false,\"tv_4k_path\":\"\",\"seed_ratio_goal\":1.5,\"seed_time_goal_hours\":0,\"seed_remove_data\":false,\"seed_mode\":\"client\",\"seed_overrides\":{},\"usenet_remove_completed\":\"history\",\"redownload_failed\":true}"
+            "body": "{\"download_path\":\"/downloads\",\"movies_path\":\"/media/movies\",\"tv_path\":\"/media/tv\",\"anime_path\":\"\",\"movies_additional_paths\":[\"/media/movies2\"],\"tv_additional_paths\":[],\"youtube_path\":\"/media/youtube\",\"movies_4k_enabled\":true,\"movies_4k_path\":\"/media/movies-4k\",\"tv_4k_enabled\":false,\"tv_4k_path\":\"\",\"seed_ratio_goal\":1.5,\"seed_time_goal_hours\":0,\"seed_remove_data\":false,\"seed_mode\":\"client\",\"seed_overrides\":{},\"usenet_remove_completed\":\"history\",\"redownload_failed\":true,\"block_unsafe_files\":true,\"slow_min_kbps\":0,\"slow_max_eta_hours\":0}"
           }
         ]
       },
@@ -1193,7 +1301,7 @@
           {
             "method": "POST",
             "url": "/api/video/downloads/config",
-            "body": "{\"download_path\":\"/downloads\",\"movies_path\":\"/media/movies\",\"tv_path\":\"/media/tv\",\"anime_path\":\"\",\"movies_additional_paths\":[\"/media/movies2\"],\"tv_additional_paths\":[],\"youtube_path\":\"/media/youtube\",\"movies_4k_enabled\":true,\"movies_4k_path\":\"/media/movies-4k\",\"tv_4k_enabled\":false,\"tv_4k_path\":\"\",\"seed_ratio_goal\":1.5,\"seed_time_goal_hours\":0,\"seed_remove_data\":true,\"seed_mode\":\"soulsync\",\"seed_overrides\":{},\"usenet_remove_completed\":\"history\",\"redownload_failed\":true}"
+            "body": "{\"download_path\":\"/downloads\",\"movies_path\":\"/media/movies\",\"tv_path\":\"/media/tv\",\"anime_path\":\"\",\"movies_additional_paths\":[\"/media/movies2\"],\"tv_additional_paths\":[],\"youtube_path\":\"/media/youtube\",\"movies_4k_enabled\":true,\"movies_4k_path\":\"/media/movies-4k\",\"tv_4k_enabled\":false,\"tv_4k_path\":\"\",\"seed_ratio_goal\":1.5,\"seed_time_goal_hours\":0,\"seed_remove_data\":true,\"seed_mode\":\"soulsync\",\"seed_overrides\":{},\"usenet_remove_completed\":\"history\",\"redownload_failed\":true,\"block_unsafe_files\":true,\"slow_min_kbps\":0,\"slow_max_eta_hours\":0}"
           }
         ]
       },
@@ -1212,7 +1320,7 @@
           {
             "method": "POST",
             "url": "/api/video/downloads/config",
-            "body": "{\"download_path\":\"/downloads\",\"movies_path\":\"/media/movies\",\"tv_path\":\"/media/tv\",\"anime_path\":\"\",\"movies_additional_paths\":[\"/media/movies2\"],\"tv_additional_paths\":[],\"youtube_path\":\"/media/youtube\",\"movies_4k_enabled\":true,\"movies_4k_path\":\"/media/movies-4k\",\"tv_4k_enabled\":false,\"tv_4k_path\":\"\",\"seed_ratio_goal\":1.5,\"seed_time_goal_hours\":0,\"seed_remove_data\":true,\"seed_mode\":\"client\",\"seed_overrides\":{},\"usenet_remove_completed\":\"off\",\"redownload_failed\":true}"
+            "body": "{\"download_path\":\"/downloads\",\"movies_path\":\"/media/movies\",\"tv_path\":\"/media/tv\",\"anime_path\":\"\",\"movies_additional_paths\":[\"/media/movies2\"],\"tv_additional_paths\":[],\"youtube_path\":\"/media/youtube\",\"movies_4k_enabled\":true,\"movies_4k_path\":\"/media/movies-4k\",\"tv_4k_enabled\":false,\"tv_4k_path\":\"\",\"seed_ratio_goal\":1.5,\"seed_time_goal_hours\":0,\"seed_remove_data\":true,\"seed_mode\":\"client\",\"seed_overrides\":{},\"usenet_remove_completed\":\"off\",\"redownload_failed\":true,\"block_unsafe_files\":true,\"slow_min_kbps\":0,\"slow_max_eta_hours\":0}"
           }
         ]
       },
@@ -2390,7 +2498,7 @@
           {
             "method": "POST",
             "url": "/api/quality-profile/custom/1/update",
-            "body": "{\"version\":3,\"preset\":\"balanced\",\"fallback_enabled\":true,\"search_mode\":\"priority\",\"rank_candidates_by_quality\":true,\"release_import_mode\":\"requested_tracks\",\"upgrade_policy\":\"until_cutoff\",\"upgrade_cutoff_index\":1,\"upgrade_whole_albums\":false,\"ranked_targets\":[{\"format\":\"flac\",\"label\":\"FLAC 24-bit\",\"bit_depth\":24},{\"format\":\"flac\",\"label\":\"FLAC\"},{\"format\":\"mp3\",\"label\":\"MP3 ≥320kbps\",\"min_bitrate\":320}],\"acoustid_required\":false,\"downsample_enabled\":false,\"deep_audio_verify\":true,\"lossless_verify\":true,\"replace_lower_quality\":true,\"lossy_copy_enabled\":true,\"lossy_copy_codec\":\"mp3\",\"lossy_copy_bitrate\":\"256\",\"lossy_copy_delete_original\":false}"
+            "body": "{\"version\":3,\"preset\":\"balanced\",\"fallback_enabled\":true,\"search_mode\":\"priority\",\"rank_candidates_by_quality\":true,\"release_import_mode\":\"requested_tracks\",\"upgrade_policy\":\"until_cutoff\",\"upgrade_cutoff_index\":1,\"upgrade_whole_albums\":false,\"ranked_targets\":[{\"format\":\"flac\",\"label\":\"FLAC 24-bit\",\"bit_depth\":24},{\"format\":\"flac\",\"label\":\"FLAC\"},{\"format\":\"mp3\",\"label\":\"MP3 ≥320kbps\",\"min_bitrate\":320}],\"acoustid_required\":false,\"downsample_enabled\":false,\"deep_audio_verify\":true,\"lossless_verify\":true,\"reject_unconfirmed_longer\":true,\"replace_lower_quality\":true,\"lossy_copy_enabled\":true,\"lossy_copy_codec\":\"mp3\",\"lossy_copy_bitrate\":\"256\",\"lossy_copy_delete_original\":false,\"lossy_copy_from_lossy\":false}"
           }
         ]
       },
@@ -2409,7 +2517,7 @@
           {
             "method": "POST",
             "url": "/api/quality-profile/custom/1/update",
-            "body": "{\"version\":3,\"preset\":\"balanced\",\"fallback_enabled\":true,\"search_mode\":\"priority\",\"rank_candidates_by_quality\":true,\"release_import_mode\":\"requested_tracks\",\"upgrade_policy\":\"until_cutoff\",\"upgrade_cutoff_index\":1,\"upgrade_whole_albums\":false,\"ranked_targets\":[{\"format\":\"flac\",\"label\":\"FLAC 24-bit\",\"bit_depth\":24},{\"format\":\"flac\",\"label\":\"FLAC\"},{\"format\":\"mp3\",\"label\":\"MP3 ≥320kbps\",\"min_bitrate\":320},{\"format\":\"flac\",\"label\":\"FLAC 16-bit\",\"bit_depth\":16},{\"format\":\"alac\",\"label\":\"ALAC 16-bit\",\"bit_depth\":16},{\"format\":\"wav\",\"label\":\"WAV 16-bit\",\"bit_depth\":16},{\"format\":\"dsf\",\"label\":\"DSF 16-bit\",\"bit_depth\":16}],\"acoustid_required\":false,\"downsample_enabled\":false,\"deep_audio_verify\":true,\"lossless_verify\":true,\"replace_lower_quality\":true,\"lossy_copy_enabled\":true,\"lossy_copy_codec\":\"mp3\",\"lossy_copy_bitrate\":\"256\",\"lossy_copy_delete_original\":false}"
+            "body": "{\"version\":3,\"preset\":\"balanced\",\"fallback_enabled\":true,\"search_mode\":\"priority\",\"rank_candidates_by_quality\":true,\"release_import_mode\":\"requested_tracks\",\"upgrade_policy\":\"until_cutoff\",\"upgrade_cutoff_index\":1,\"upgrade_whole_albums\":false,\"ranked_targets\":[{\"format\":\"flac\",\"label\":\"FLAC 24-bit\",\"bit_depth\":24},{\"format\":\"flac\",\"label\":\"FLAC\"},{\"format\":\"mp3\",\"label\":\"MP3 ≥320kbps\",\"min_bitrate\":320},{\"format\":\"flac\",\"label\":\"FLAC 16-bit\",\"bit_depth\":16},{\"format\":\"alac\",\"label\":\"ALAC 16-bit\",\"bit_depth\":16},{\"format\":\"wav\",\"label\":\"WAV 16-bit\",\"bit_depth\":16},{\"format\":\"dsf\",\"label\":\"DSF 16-bit\",\"bit_depth\":16}],\"acoustid_required\":false,\"downsample_enabled\":false,\"deep_audio_verify\":true,\"lossless_verify\":true,\"reject_unconfirmed_longer\":true,\"replace_lower_quality\":true,\"lossy_copy_enabled\":true,\"lossy_copy_codec\":\"mp3\",\"lossy_copy_bitrate\":\"256\",\"lossy_copy_delete_original\":false,\"lossy_copy_from_lossy\":false}"
           }
         ]
       },
@@ -2428,11 +2536,30 @@
           {
             "method": "POST",
             "url": "/api/quality-profile/custom/1/update",
-            "body": "{\"version\":3,\"preset\":\"balanced\",\"fallback_enabled\":true,\"search_mode\":\"priority\",\"rank_candidates_by_quality\":true,\"release_import_mode\":\"requested_tracks\",\"upgrade_policy\":\"until_cutoff\",\"upgrade_cutoff_index\":1,\"upgrade_whole_albums\":false,\"ranked_targets\":[{\"format\":\"flac\",\"label\":\"FLAC 24-bit\",\"bit_depth\":24},{\"format\":\"flac\",\"label\":\"FLAC\"},{\"format\":\"mp3\",\"label\":\"MP3 ≥320kbps\",\"min_bitrate\":320},{\"format\":\"flac\",\"label\":\"FLAC ≥44.1kHz\",\"min_sample_rate\":44100},{\"format\":\"alac\",\"label\":\"ALAC ≥44.1kHz\",\"min_sample_rate\":44100},{\"format\":\"wav\",\"label\":\"WAV ≥44.1kHz\",\"min_sample_rate\":44100},{\"format\":\"dsf\",\"label\":\"DSF ≥44.1kHz\",\"min_sample_rate\":44100}],\"acoustid_required\":false,\"downsample_enabled\":false,\"deep_audio_verify\":true,\"lossless_verify\":true,\"replace_lower_quality\":true,\"lossy_copy_enabled\":true,\"lossy_copy_codec\":\"mp3\",\"lossy_copy_bitrate\":\"256\",\"lossy_copy_delete_original\":false}"
+            "body": "{\"version\":3,\"preset\":\"balanced\",\"fallback_enabled\":true,\"search_mode\":\"priority\",\"rank_candidates_by_quality\":true,\"release_import_mode\":\"requested_tracks\",\"upgrade_policy\":\"until_cutoff\",\"upgrade_cutoff_index\":1,\"upgrade_whole_albums\":false,\"ranked_targets\":[{\"format\":\"flac\",\"label\":\"FLAC 24-bit\",\"bit_depth\":24},{\"format\":\"flac\",\"label\":\"FLAC\"},{\"format\":\"mp3\",\"label\":\"MP3 ≥320kbps\",\"min_bitrate\":320},{\"format\":\"flac\",\"label\":\"FLAC ≥44.1kHz\",\"min_sample_rate\":44100},{\"format\":\"alac\",\"label\":\"ALAC ≥44.1kHz\",\"min_sample_rate\":44100},{\"format\":\"wav\",\"label\":\"WAV ≥44.1kHz\",\"min_sample_rate\":44100},{\"format\":\"dsf\",\"label\":\"DSF ≥44.1kHz\",\"min_sample_rate\":44100}],\"acoustid_required\":false,\"downsample_enabled\":false,\"deep_audio_verify\":true,\"lossless_verify\":true,\"reject_unconfirmed_longer\":true,\"replace_lower_quality\":true,\"lossy_copy_enabled\":true,\"lossy_copy_codec\":\"mp3\",\"lossy_copy_bitrate\":\"256\",\"lossy_copy_delete_original\":false,\"lossy_copy_from_lossy\":false}"
           }
         ]
       },
       "asked": "44100",
+      "click": ["Add target"]
+    },
+    "#rt-add-maxsamplerate": {
+      "sel": "#rt-add-maxsamplerate",
+      "kind": "select",
+      "sides": ["music", "video"],
+      "scenario": "music",
+      "from": "",
+      "to": "48000",
+      "saves": {
+        "requests": [
+          {
+            "method": "POST",
+            "url": "/api/quality-profile/custom/1/update",
+            "body": "{\"version\":3,\"preset\":\"balanced\",\"fallback_enabled\":true,\"search_mode\":\"priority\",\"rank_candidates_by_quality\":true,\"release_import_mode\":\"requested_tracks\",\"upgrade_policy\":\"until_cutoff\",\"upgrade_cutoff_index\":1,\"upgrade_whole_albums\":false,\"ranked_targets\":[{\"format\":\"flac\",\"label\":\"FLAC 24-bit\",\"bit_depth\":24},{\"format\":\"flac\",\"label\":\"FLAC\"},{\"format\":\"mp3\",\"label\":\"MP3 ≥320kbps\",\"min_bitrate\":320},{\"format\":\"flac\",\"label\":\"FLAC ≤48kHz\",\"max_sample_rate\":48000},{\"format\":\"alac\",\"label\":\"ALAC ≤48kHz\",\"max_sample_rate\":48000},{\"format\":\"wav\",\"label\":\"WAV ≤48kHz\",\"max_sample_rate\":48000},{\"format\":\"dsf\",\"label\":\"DSF\"}],\"acoustid_required\":false,\"downsample_enabled\":false,\"deep_audio_verify\":true,\"lossless_verify\":true,\"reject_unconfirmed_longer\":true,\"replace_lower_quality\":true,\"lossy_copy_enabled\":true,\"lossy_copy_codec\":\"mp3\",\"lossy_copy_bitrate\":\"256\",\"lossy_copy_delete_original\":false,\"lossy_copy_from_lossy\":false}"
+          }
+        ]
+      },
+      "asked": "48000",
       "click": ["Add target"]
     },
     "#rt-add-bitrate": {
@@ -2447,7 +2574,7 @@
           {
             "method": "POST",
             "url": "/api/quality-profile/custom/1/update",
-            "body": "{\"version\":3,\"preset\":\"balanced\",\"fallback_enabled\":true,\"search_mode\":\"priority\",\"rank_candidates_by_quality\":true,\"release_import_mode\":\"requested_tracks\",\"upgrade_policy\":\"until_cutoff\",\"upgrade_cutoff_index\":1,\"upgrade_whole_albums\":false,\"ranked_targets\":[{\"format\":\"flac\",\"label\":\"FLAC 24-bit\",\"bit_depth\":24},{\"format\":\"flac\",\"label\":\"FLAC\"},{\"format\":\"mp3\",\"label\":\"MP3 ≥320kbps\",\"min_bitrate\":320},{\"format\":\"alac\",\"label\":\"ALAC\"},{\"format\":\"wav\",\"label\":\"WAV\"},{\"format\":\"dsf\",\"label\":\"DSF\"}],\"acoustid_required\":false,\"downsample_enabled\":false,\"deep_audio_verify\":true,\"lossless_verify\":true,\"replace_lower_quality\":true,\"lossy_copy_enabled\":true,\"lossy_copy_codec\":\"mp3\",\"lossy_copy_bitrate\":\"256\",\"lossy_copy_delete_original\":false}"
+            "body": "{\"version\":3,\"preset\":\"balanced\",\"fallback_enabled\":true,\"search_mode\":\"priority\",\"rank_candidates_by_quality\":true,\"release_import_mode\":\"requested_tracks\",\"upgrade_policy\":\"until_cutoff\",\"upgrade_cutoff_index\":1,\"upgrade_whole_albums\":false,\"ranked_targets\":[{\"format\":\"flac\",\"label\":\"FLAC 24-bit\",\"bit_depth\":24},{\"format\":\"flac\",\"label\":\"FLAC\"},{\"format\":\"mp3\",\"label\":\"MP3 ≥320kbps\",\"min_bitrate\":320},{\"format\":\"alac\",\"label\":\"ALAC\"},{\"format\":\"wav\",\"label\":\"WAV\"},{\"format\":\"dsf\",\"label\":\"DSF\"}],\"acoustid_required\":false,\"downsample_enabled\":false,\"deep_audio_verify\":true,\"lossless_verify\":true,\"reject_unconfirmed_longer\":true,\"replace_lower_quality\":true,\"lossy_copy_enabled\":true,\"lossy_copy_codec\":\"mp3\",\"lossy_copy_bitrate\":\"256\",\"lossy_copy_delete_original\":false,\"lossy_copy_from_lossy\":false}"
           }
         ]
       },
@@ -2466,7 +2593,7 @@
           {
             "method": "POST",
             "url": "/api/quality-profile/custom/1/update",
-            "body": "{\"version\":3,\"preset\":\"balanced\",\"fallback_enabled\":true,\"search_mode\":\"priority\",\"rank_candidates_by_quality\":true,\"release_import_mode\":\"requested_tracks\",\"upgrade_policy\":\"until_cutoff\",\"upgrade_cutoff_index\":1,\"upgrade_whole_albums\":false,\"ranked_targets\":[{\"format\":\"flac\",\"label\":\"FLAC 24-bit\",\"bit_depth\":24},{\"format\":\"flac\",\"label\":\"FLAC\"},{\"format\":\"mp3\",\"label\":\"MP3 ≥320kbps\",\"min_bitrate\":320},{\"format\":\"alac\",\"label\":\"ALAC\"},{\"format\":\"wav\",\"label\":\"WAV\"},{\"format\":\"dsf\",\"label\":\"DSF\"}],\"acoustid_required\":false,\"downsample_enabled\":false,\"deep_audio_verify\":true,\"lossless_verify\":true,\"replace_lower_quality\":true,\"lossy_copy_enabled\":true,\"lossy_copy_codec\":\"mp3\",\"lossy_copy_bitrate\":\"256\",\"lossy_copy_delete_original\":false}"
+            "body": "{\"version\":3,\"preset\":\"balanced\",\"fallback_enabled\":true,\"search_mode\":\"priority\",\"rank_candidates_by_quality\":true,\"release_import_mode\":\"requested_tracks\",\"upgrade_policy\":\"until_cutoff\",\"upgrade_cutoff_index\":1,\"upgrade_whole_albums\":false,\"ranked_targets\":[{\"format\":\"flac\",\"label\":\"FLAC 24-bit\",\"bit_depth\":24},{\"format\":\"flac\",\"label\":\"FLAC\"},{\"format\":\"mp3\",\"label\":\"MP3 ≥320kbps\",\"min_bitrate\":320},{\"format\":\"alac\",\"label\":\"ALAC\"},{\"format\":\"wav\",\"label\":\"WAV\"},{\"format\":\"dsf\",\"label\":\"DSF\"}],\"acoustid_required\":false,\"downsample_enabled\":false,\"deep_audio_verify\":true,\"lossless_verify\":true,\"reject_unconfirmed_longer\":true,\"replace_lower_quality\":true,\"lossy_copy_enabled\":true,\"lossy_copy_codec\":\"mp3\",\"lossy_copy_bitrate\":\"256\",\"lossy_copy_delete_original\":false,\"lossy_copy_from_lossy\":false}"
           }
         ]
       },
@@ -2485,7 +2612,7 @@
           {
             "method": "POST",
             "url": "/api/quality-profile/custom/1/update",
-            "body": "{\"version\":3,\"preset\":\"balanced\",\"fallback_enabled\":false,\"search_mode\":\"priority\",\"rank_candidates_by_quality\":true,\"release_import_mode\":\"requested_tracks\",\"upgrade_policy\":\"until_cutoff\",\"upgrade_cutoff_index\":1,\"upgrade_whole_albums\":false,\"ranked_targets\":[{\"format\":\"flac\",\"label\":\"FLAC 24-bit\",\"bit_depth\":24},{\"format\":\"flac\",\"label\":\"FLAC\"},{\"format\":\"mp3\",\"label\":\"MP3 ≥320kbps\",\"min_bitrate\":320}],\"acoustid_required\":false,\"downsample_enabled\":false,\"deep_audio_verify\":true,\"lossless_verify\":true,\"replace_lower_quality\":true,\"lossy_copy_enabled\":true,\"lossy_copy_codec\":\"mp3\",\"lossy_copy_bitrate\":\"256\",\"lossy_copy_delete_original\":false}"
+            "body": "{\"version\":3,\"preset\":\"balanced\",\"fallback_enabled\":false,\"search_mode\":\"priority\",\"rank_candidates_by_quality\":true,\"release_import_mode\":\"requested_tracks\",\"upgrade_policy\":\"until_cutoff\",\"upgrade_cutoff_index\":1,\"upgrade_whole_albums\":false,\"ranked_targets\":[{\"format\":\"flac\",\"label\":\"FLAC 24-bit\",\"bit_depth\":24},{\"format\":\"flac\",\"label\":\"FLAC\"},{\"format\":\"mp3\",\"label\":\"MP3 ≥320kbps\",\"min_bitrate\":320}],\"acoustid_required\":false,\"downsample_enabled\":false,\"deep_audio_verify\":true,\"lossless_verify\":true,\"reject_unconfirmed_longer\":true,\"replace_lower_quality\":true,\"lossy_copy_enabled\":true,\"lossy_copy_codec\":\"mp3\",\"lossy_copy_bitrate\":\"256\",\"lossy_copy_delete_original\":false,\"lossy_copy_from_lossy\":false}"
           }
         ]
       },
@@ -2504,7 +2631,7 @@
           {
             "method": "POST",
             "url": "/api/quality-profile/custom/1/update",
-            "body": "{\"version\":3,\"preset\":\"balanced\",\"fallback_enabled\":true,\"search_mode\":\"priority\",\"rank_candidates_by_quality\":true,\"release_import_mode\":\"requested_tracks\",\"upgrade_policy\":\"none\",\"upgrade_cutoff_index\":1,\"upgrade_whole_albums\":false,\"ranked_targets\":[{\"format\":\"flac\",\"label\":\"FLAC 24-bit\",\"bit_depth\":24},{\"format\":\"flac\",\"label\":\"FLAC\"},{\"format\":\"mp3\",\"label\":\"MP3 ≥320kbps\",\"min_bitrate\":320}],\"acoustid_required\":false,\"downsample_enabled\":false,\"deep_audio_verify\":true,\"lossless_verify\":true,\"replace_lower_quality\":true,\"lossy_copy_enabled\":true,\"lossy_copy_codec\":\"mp3\",\"lossy_copy_bitrate\":\"256\",\"lossy_copy_delete_original\":false}"
+            "body": "{\"version\":3,\"preset\":\"balanced\",\"fallback_enabled\":true,\"search_mode\":\"priority\",\"rank_candidates_by_quality\":true,\"release_import_mode\":\"requested_tracks\",\"upgrade_policy\":\"none\",\"upgrade_cutoff_index\":1,\"upgrade_whole_albums\":false,\"ranked_targets\":[{\"format\":\"flac\",\"label\":\"FLAC 24-bit\",\"bit_depth\":24},{\"format\":\"flac\",\"label\":\"FLAC\"},{\"format\":\"mp3\",\"label\":\"MP3 ≥320kbps\",\"min_bitrate\":320}],\"acoustid_required\":false,\"downsample_enabled\":false,\"deep_audio_verify\":true,\"lossless_verify\":true,\"reject_unconfirmed_longer\":true,\"replace_lower_quality\":true,\"lossy_copy_enabled\":true,\"lossy_copy_codec\":\"mp3\",\"lossy_copy_bitrate\":\"256\",\"lossy_copy_delete_original\":false,\"lossy_copy_from_lossy\":false}"
           }
         ]
       },
@@ -2523,7 +2650,7 @@
           {
             "method": "POST",
             "url": "/api/quality-profile/custom/1/update",
-            "body": "{\"version\":3,\"preset\":\"balanced\",\"fallback_enabled\":true,\"search_mode\":\"priority\",\"rank_candidates_by_quality\":true,\"release_import_mode\":\"requested_tracks\",\"upgrade_policy\":\"until_cutoff\",\"upgrade_cutoff_index\":0,\"upgrade_whole_albums\":false,\"ranked_targets\":[{\"format\":\"flac\",\"label\":\"FLAC 24-bit\",\"bit_depth\":24},{\"format\":\"flac\",\"label\":\"FLAC\"},{\"format\":\"mp3\",\"label\":\"MP3 ≥320kbps\",\"min_bitrate\":320}],\"acoustid_required\":false,\"downsample_enabled\":false,\"deep_audio_verify\":true,\"lossless_verify\":true,\"replace_lower_quality\":true,\"lossy_copy_enabled\":true,\"lossy_copy_codec\":\"mp3\",\"lossy_copy_bitrate\":\"256\",\"lossy_copy_delete_original\":false}"
+            "body": "{\"version\":3,\"preset\":\"balanced\",\"fallback_enabled\":true,\"search_mode\":\"priority\",\"rank_candidates_by_quality\":true,\"release_import_mode\":\"requested_tracks\",\"upgrade_policy\":\"until_cutoff\",\"upgrade_cutoff_index\":0,\"upgrade_whole_albums\":false,\"ranked_targets\":[{\"format\":\"flac\",\"label\":\"FLAC 24-bit\",\"bit_depth\":24},{\"format\":\"flac\",\"label\":\"FLAC\"},{\"format\":\"mp3\",\"label\":\"MP3 ≥320kbps\",\"min_bitrate\":320}],\"acoustid_required\":false,\"downsample_enabled\":false,\"deep_audio_verify\":true,\"lossless_verify\":true,\"reject_unconfirmed_longer\":true,\"replace_lower_quality\":true,\"lossy_copy_enabled\":true,\"lossy_copy_codec\":\"mp3\",\"lossy_copy_bitrate\":\"256\",\"lossy_copy_delete_original\":false,\"lossy_copy_from_lossy\":false}"
           }
         ]
       },
@@ -2542,7 +2669,7 @@
           {
             "method": "POST",
             "url": "/api/quality-profile/custom/1/update",
-            "body": "{\"version\":3,\"preset\":\"balanced\",\"fallback_enabled\":true,\"search_mode\":\"priority\",\"rank_candidates_by_quality\":true,\"release_import_mode\":\"requested_tracks\",\"upgrade_policy\":\"until_cutoff\",\"upgrade_cutoff_index\":1,\"upgrade_whole_albums\":true,\"ranked_targets\":[{\"format\":\"flac\",\"label\":\"FLAC 24-bit\",\"bit_depth\":24},{\"format\":\"flac\",\"label\":\"FLAC\"},{\"format\":\"mp3\",\"label\":\"MP3 ≥320kbps\",\"min_bitrate\":320}],\"acoustid_required\":false,\"downsample_enabled\":false,\"deep_audio_verify\":true,\"lossless_verify\":true,\"replace_lower_quality\":true,\"lossy_copy_enabled\":true,\"lossy_copy_codec\":\"mp3\",\"lossy_copy_bitrate\":\"256\",\"lossy_copy_delete_original\":false}"
+            "body": "{\"version\":3,\"preset\":\"balanced\",\"fallback_enabled\":true,\"search_mode\":\"priority\",\"rank_candidates_by_quality\":true,\"release_import_mode\":\"requested_tracks\",\"upgrade_policy\":\"until_cutoff\",\"upgrade_cutoff_index\":1,\"upgrade_whole_albums\":true,\"ranked_targets\":[{\"format\":\"flac\",\"label\":\"FLAC 24-bit\",\"bit_depth\":24},{\"format\":\"flac\",\"label\":\"FLAC\"},{\"format\":\"mp3\",\"label\":\"MP3 ≥320kbps\",\"min_bitrate\":320}],\"acoustid_required\":false,\"downsample_enabled\":false,\"deep_audio_verify\":true,\"lossless_verify\":true,\"reject_unconfirmed_longer\":true,\"replace_lower_quality\":true,\"lossy_copy_enabled\":true,\"lossy_copy_codec\":\"mp3\",\"lossy_copy_bitrate\":\"256\",\"lossy_copy_delete_original\":false,\"lossy_copy_from_lossy\":false}"
           }
         ]
       },
@@ -2561,7 +2688,7 @@
           {
             "method": "POST",
             "url": "/api/quality-profile/custom/1/update",
-            "body": "{\"version\":3,\"preset\":\"balanced\",\"fallback_enabled\":true,\"search_mode\":\"best_quality\",\"rank_candidates_by_quality\":true,\"release_import_mode\":\"requested_tracks\",\"upgrade_policy\":\"until_cutoff\",\"upgrade_cutoff_index\":1,\"upgrade_whole_albums\":false,\"ranked_targets\":[{\"format\":\"flac\",\"label\":\"FLAC 24-bit\",\"bit_depth\":24},{\"format\":\"flac\",\"label\":\"FLAC\"},{\"format\":\"mp3\",\"label\":\"MP3 ≥320kbps\",\"min_bitrate\":320}],\"acoustid_required\":false,\"downsample_enabled\":false,\"deep_audio_verify\":true,\"lossless_verify\":true,\"replace_lower_quality\":true,\"lossy_copy_enabled\":true,\"lossy_copy_codec\":\"mp3\",\"lossy_copy_bitrate\":\"256\",\"lossy_copy_delete_original\":false}"
+            "body": "{\"version\":3,\"preset\":\"balanced\",\"fallback_enabled\":true,\"search_mode\":\"best_quality\",\"rank_candidates_by_quality\":true,\"release_import_mode\":\"requested_tracks\",\"upgrade_policy\":\"until_cutoff\",\"upgrade_cutoff_index\":1,\"upgrade_whole_albums\":false,\"ranked_targets\":[{\"format\":\"flac\",\"label\":\"FLAC 24-bit\",\"bit_depth\":24},{\"format\":\"flac\",\"label\":\"FLAC\"},{\"format\":\"mp3\",\"label\":\"MP3 ≥320kbps\",\"min_bitrate\":320}],\"acoustid_required\":false,\"downsample_enabled\":false,\"deep_audio_verify\":true,\"lossless_verify\":true,\"reject_unconfirmed_longer\":true,\"replace_lower_quality\":true,\"lossy_copy_enabled\":true,\"lossy_copy_codec\":\"mp3\",\"lossy_copy_bitrate\":\"256\",\"lossy_copy_delete_original\":false,\"lossy_copy_from_lossy\":false}"
           }
         ]
       },
@@ -2580,7 +2707,7 @@
           {
             "method": "POST",
             "url": "/api/quality-profile/custom/1/update",
-            "body": "{\"version\":3,\"preset\":\"balanced\",\"fallback_enabled\":true,\"search_mode\":\"priority\",\"rank_candidates_by_quality\":false,\"release_import_mode\":\"requested_tracks\",\"upgrade_policy\":\"until_cutoff\",\"upgrade_cutoff_index\":1,\"upgrade_whole_albums\":false,\"ranked_targets\":[{\"format\":\"flac\",\"label\":\"FLAC 24-bit\",\"bit_depth\":24},{\"format\":\"flac\",\"label\":\"FLAC\"},{\"format\":\"mp3\",\"label\":\"MP3 ≥320kbps\",\"min_bitrate\":320}],\"acoustid_required\":false,\"downsample_enabled\":false,\"deep_audio_verify\":true,\"lossless_verify\":true,\"replace_lower_quality\":true,\"lossy_copy_enabled\":true,\"lossy_copy_codec\":\"mp3\",\"lossy_copy_bitrate\":\"256\",\"lossy_copy_delete_original\":false}"
+            "body": "{\"version\":3,\"preset\":\"balanced\",\"fallback_enabled\":true,\"search_mode\":\"priority\",\"rank_candidates_by_quality\":false,\"release_import_mode\":\"requested_tracks\",\"upgrade_policy\":\"until_cutoff\",\"upgrade_cutoff_index\":1,\"upgrade_whole_albums\":false,\"ranked_targets\":[{\"format\":\"flac\",\"label\":\"FLAC 24-bit\",\"bit_depth\":24},{\"format\":\"flac\",\"label\":\"FLAC\"},{\"format\":\"mp3\",\"label\":\"MP3 ≥320kbps\",\"min_bitrate\":320}],\"acoustid_required\":false,\"downsample_enabled\":false,\"deep_audio_verify\":true,\"lossless_verify\":true,\"reject_unconfirmed_longer\":true,\"replace_lower_quality\":true,\"lossy_copy_enabled\":true,\"lossy_copy_codec\":\"mp3\",\"lossy_copy_bitrate\":\"256\",\"lossy_copy_delete_original\":false,\"lossy_copy_from_lossy\":false}"
           }
         ]
       },
@@ -2599,7 +2726,7 @@
           {
             "method": "POST",
             "url": "/api/quality-profile/custom/1/update",
-            "body": "{\"version\":3,\"preset\":\"balanced\",\"fallback_enabled\":true,\"search_mode\":\"priority\",\"rank_candidates_by_quality\":true,\"release_import_mode\":\"requested_tracks\",\"upgrade_policy\":\"until_cutoff\",\"upgrade_cutoff_index\":1,\"upgrade_whole_albums\":false,\"ranked_targets\":[{\"format\":\"flac\",\"label\":\"FLAC 24-bit\",\"bit_depth\":24},{\"format\":\"flac\",\"label\":\"FLAC\"},{\"format\":\"mp3\",\"label\":\"MP3 ≥320kbps\",\"min_bitrate\":320}],\"acoustid_required\":false,\"downsample_enabled\":true,\"deep_audio_verify\":true,\"lossless_verify\":true,\"replace_lower_quality\":true,\"lossy_copy_enabled\":true,\"lossy_copy_codec\":\"mp3\",\"lossy_copy_bitrate\":\"256\",\"lossy_copy_delete_original\":false}"
+            "body": "{\"version\":3,\"preset\":\"balanced\",\"fallback_enabled\":true,\"search_mode\":\"priority\",\"rank_candidates_by_quality\":true,\"release_import_mode\":\"requested_tracks\",\"upgrade_policy\":\"until_cutoff\",\"upgrade_cutoff_index\":1,\"upgrade_whole_albums\":false,\"ranked_targets\":[{\"format\":\"flac\",\"label\":\"FLAC 24-bit\",\"bit_depth\":24},{\"format\":\"flac\",\"label\":\"FLAC\"},{\"format\":\"mp3\",\"label\":\"MP3 ≥320kbps\",\"min_bitrate\":320}],\"acoustid_required\":false,\"downsample_enabled\":true,\"deep_audio_verify\":true,\"lossless_verify\":true,\"reject_unconfirmed_longer\":true,\"replace_lower_quality\":true,\"lossy_copy_enabled\":true,\"lossy_copy_codec\":\"mp3\",\"lossy_copy_bitrate\":\"256\",\"lossy_copy_delete_original\":false,\"lossy_copy_from_lossy\":false}"
           }
         ]
       },
@@ -2618,7 +2745,7 @@
           {
             "method": "POST",
             "url": "/api/quality-profile/custom/1/update",
-            "body": "{\"version\":3,\"preset\":\"balanced\",\"fallback_enabled\":true,\"search_mode\":\"priority\",\"rank_candidates_by_quality\":true,\"release_import_mode\":\"requested_tracks\",\"upgrade_policy\":\"until_cutoff\",\"upgrade_cutoff_index\":1,\"upgrade_whole_albums\":false,\"ranked_targets\":[{\"format\":\"flac\",\"label\":\"FLAC 24-bit\",\"bit_depth\":24},{\"format\":\"flac\",\"label\":\"FLAC\"},{\"format\":\"mp3\",\"label\":\"MP3 ≥320kbps\",\"min_bitrate\":320}],\"acoustid_required\":false,\"downsample_enabled\":false,\"deep_audio_verify\":true,\"lossless_verify\":true,\"replace_lower_quality\":true,\"lossy_copy_enabled\":false,\"lossy_copy_codec\":\"mp3\",\"lossy_copy_bitrate\":\"256\",\"lossy_copy_delete_original\":false}"
+            "body": "{\"version\":3,\"preset\":\"balanced\",\"fallback_enabled\":true,\"search_mode\":\"priority\",\"rank_candidates_by_quality\":true,\"release_import_mode\":\"requested_tracks\",\"upgrade_policy\":\"until_cutoff\",\"upgrade_cutoff_index\":1,\"upgrade_whole_albums\":false,\"ranked_targets\":[{\"format\":\"flac\",\"label\":\"FLAC 24-bit\",\"bit_depth\":24},{\"format\":\"flac\",\"label\":\"FLAC\"},{\"format\":\"mp3\",\"label\":\"MP3 ≥320kbps\",\"min_bitrate\":320}],\"acoustid_required\":false,\"downsample_enabled\":false,\"deep_audio_verify\":true,\"lossless_verify\":true,\"reject_unconfirmed_longer\":true,\"replace_lower_quality\":true,\"lossy_copy_enabled\":false,\"lossy_copy_codec\":\"mp3\",\"lossy_copy_bitrate\":\"256\",\"lossy_copy_delete_original\":false,\"lossy_copy_from_lossy\":false}"
           }
         ]
       },
@@ -2637,7 +2764,7 @@
           {
             "method": "POST",
             "url": "/api/quality-profile/custom/1/update",
-            "body": "{\"version\":3,\"preset\":\"balanced\",\"fallback_enabled\":true,\"search_mode\":\"priority\",\"rank_candidates_by_quality\":true,\"release_import_mode\":\"requested_tracks\",\"upgrade_policy\":\"until_cutoff\",\"upgrade_cutoff_index\":1,\"upgrade_whole_albums\":false,\"ranked_targets\":[{\"format\":\"flac\",\"label\":\"FLAC 24-bit\",\"bit_depth\":24},{\"format\":\"flac\",\"label\":\"FLAC\"},{\"format\":\"mp3\",\"label\":\"MP3 ≥320kbps\",\"min_bitrate\":320}],\"acoustid_required\":false,\"downsample_enabled\":false,\"deep_audio_verify\":true,\"lossless_verify\":true,\"replace_lower_quality\":true,\"lossy_copy_enabled\":true,\"lossy_copy_codec\":\"opus\",\"lossy_copy_bitrate\":\"256\",\"lossy_copy_delete_original\":false}"
+            "body": "{\"version\":3,\"preset\":\"balanced\",\"fallback_enabled\":true,\"search_mode\":\"priority\",\"rank_candidates_by_quality\":true,\"release_import_mode\":\"requested_tracks\",\"upgrade_policy\":\"until_cutoff\",\"upgrade_cutoff_index\":1,\"upgrade_whole_albums\":false,\"ranked_targets\":[{\"format\":\"flac\",\"label\":\"FLAC 24-bit\",\"bit_depth\":24},{\"format\":\"flac\",\"label\":\"FLAC\"},{\"format\":\"mp3\",\"label\":\"MP3 ≥320kbps\",\"min_bitrate\":320}],\"acoustid_required\":false,\"downsample_enabled\":false,\"deep_audio_verify\":true,\"lossless_verify\":true,\"reject_unconfirmed_longer\":true,\"replace_lower_quality\":true,\"lossy_copy_enabled\":true,\"lossy_copy_codec\":\"opus\",\"lossy_copy_bitrate\":\"256\",\"lossy_copy_delete_original\":false,\"lossy_copy_from_lossy\":false}"
           }
         ]
       },
@@ -2656,7 +2783,7 @@
           {
             "method": "POST",
             "url": "/api/quality-profile/custom/1/update",
-            "body": "{\"version\":3,\"preset\":\"balanced\",\"fallback_enabled\":true,\"search_mode\":\"priority\",\"rank_candidates_by_quality\":true,\"release_import_mode\":\"requested_tracks\",\"upgrade_policy\":\"until_cutoff\",\"upgrade_cutoff_index\":1,\"upgrade_whole_albums\":false,\"ranked_targets\":[{\"format\":\"flac\",\"label\":\"FLAC 24-bit\",\"bit_depth\":24},{\"format\":\"flac\",\"label\":\"FLAC\"},{\"format\":\"mp3\",\"label\":\"MP3 ≥320kbps\",\"min_bitrate\":320}],\"acoustid_required\":false,\"downsample_enabled\":false,\"deep_audio_verify\":true,\"lossless_verify\":true,\"replace_lower_quality\":true,\"lossy_copy_enabled\":true,\"lossy_copy_codec\":\"mp3\",\"lossy_copy_bitrate\":\"320\",\"lossy_copy_delete_original\":false}"
+            "body": "{\"version\":3,\"preset\":\"balanced\",\"fallback_enabled\":true,\"search_mode\":\"priority\",\"rank_candidates_by_quality\":true,\"release_import_mode\":\"requested_tracks\",\"upgrade_policy\":\"until_cutoff\",\"upgrade_cutoff_index\":1,\"upgrade_whole_albums\":false,\"ranked_targets\":[{\"format\":\"flac\",\"label\":\"FLAC 24-bit\",\"bit_depth\":24},{\"format\":\"flac\",\"label\":\"FLAC\"},{\"format\":\"mp3\",\"label\":\"MP3 ≥320kbps\",\"min_bitrate\":320}],\"acoustid_required\":false,\"downsample_enabled\":false,\"deep_audio_verify\":true,\"lossless_verify\":true,\"reject_unconfirmed_longer\":true,\"replace_lower_quality\":true,\"lossy_copy_enabled\":true,\"lossy_copy_codec\":\"mp3\",\"lossy_copy_bitrate\":\"320\",\"lossy_copy_delete_original\":false,\"lossy_copy_from_lossy\":false}"
           }
         ]
       },
@@ -2675,7 +2802,26 @@
           {
             "method": "POST",
             "url": "/api/quality-profile/custom/1/update",
-            "body": "{\"version\":3,\"preset\":\"balanced\",\"fallback_enabled\":true,\"search_mode\":\"priority\",\"rank_candidates_by_quality\":true,\"release_import_mode\":\"requested_tracks\",\"upgrade_policy\":\"until_cutoff\",\"upgrade_cutoff_index\":1,\"upgrade_whole_albums\":false,\"ranked_targets\":[{\"format\":\"flac\",\"label\":\"FLAC 24-bit\",\"bit_depth\":24},{\"format\":\"flac\",\"label\":\"FLAC\"},{\"format\":\"mp3\",\"label\":\"MP3 ≥320kbps\",\"min_bitrate\":320}],\"acoustid_required\":false,\"downsample_enabled\":false,\"deep_audio_verify\":true,\"lossless_verify\":true,\"replace_lower_quality\":true,\"lossy_copy_enabled\":true,\"lossy_copy_codec\":\"mp3\",\"lossy_copy_bitrate\":\"256\",\"lossy_copy_delete_original\":true}"
+            "body": "{\"version\":3,\"preset\":\"balanced\",\"fallback_enabled\":true,\"search_mode\":\"priority\",\"rank_candidates_by_quality\":true,\"release_import_mode\":\"requested_tracks\",\"upgrade_policy\":\"until_cutoff\",\"upgrade_cutoff_index\":1,\"upgrade_whole_albums\":false,\"ranked_targets\":[{\"format\":\"flac\",\"label\":\"FLAC 24-bit\",\"bit_depth\":24},{\"format\":\"flac\",\"label\":\"FLAC\"},{\"format\":\"mp3\",\"label\":\"MP3 ≥320kbps\",\"min_bitrate\":320}],\"acoustid_required\":false,\"downsample_enabled\":false,\"deep_audio_verify\":true,\"lossless_verify\":true,\"reject_unconfirmed_longer\":true,\"replace_lower_quality\":true,\"lossy_copy_enabled\":true,\"lossy_copy_codec\":\"mp3\",\"lossy_copy_bitrate\":\"256\",\"lossy_copy_delete_original\":true,\"lossy_copy_from_lossy\":false}"
+          }
+        ]
+      },
+      "asked": true,
+      "showsEndpoint": "/api/quality-profile/custom"
+    },
+    "#lossy-copy-from-lossy": {
+      "sel": "#lossy-copy-from-lossy",
+      "kind": "checkbox",
+      "sides": ["music", "video"],
+      "scenario": "music",
+      "from": false,
+      "to": true,
+      "saves": {
+        "requests": [
+          {
+            "method": "POST",
+            "url": "/api/quality-profile/custom/1/update",
+            "body": "{\"version\":3,\"preset\":\"balanced\",\"fallback_enabled\":true,\"search_mode\":\"priority\",\"rank_candidates_by_quality\":true,\"release_import_mode\":\"requested_tracks\",\"upgrade_policy\":\"until_cutoff\",\"upgrade_cutoff_index\":1,\"upgrade_whole_albums\":false,\"ranked_targets\":[{\"format\":\"flac\",\"label\":\"FLAC 24-bit\",\"bit_depth\":24},{\"format\":\"flac\",\"label\":\"FLAC\"},{\"format\":\"mp3\",\"label\":\"MP3 ≥320kbps\",\"min_bitrate\":320}],\"acoustid_required\":false,\"downsample_enabled\":false,\"deep_audio_verify\":true,\"lossless_verify\":true,\"reject_unconfirmed_longer\":true,\"replace_lower_quality\":true,\"lossy_copy_enabled\":true,\"lossy_copy_codec\":\"mp3\",\"lossy_copy_bitrate\":\"256\",\"lossy_copy_delete_original\":false,\"lossy_copy_from_lossy\":true}"
           }
         ]
       },
@@ -2694,11 +2840,30 @@
           {
             "method": "POST",
             "url": "/api/quality-profile/custom/1/update",
-            "body": "{\"version\":3,\"preset\":\"balanced\",\"fallback_enabled\":true,\"search_mode\":\"priority\",\"rank_candidates_by_quality\":true,\"release_import_mode\":\"requested_tracks\",\"upgrade_policy\":\"until_cutoff\",\"upgrade_cutoff_index\":1,\"upgrade_whole_albums\":false,\"ranked_targets\":[{\"format\":\"flac\",\"label\":\"FLAC 24-bit\",\"bit_depth\":24},{\"format\":\"flac\",\"label\":\"FLAC\"},{\"format\":\"mp3\",\"label\":\"MP3 ≥320kbps\",\"min_bitrate\":320}],\"acoustid_required\":true,\"downsample_enabled\":false,\"deep_audio_verify\":true,\"lossless_verify\":true,\"replace_lower_quality\":true,\"lossy_copy_enabled\":true,\"lossy_copy_codec\":\"mp3\",\"lossy_copy_bitrate\":\"256\",\"lossy_copy_delete_original\":false}"
+            "body": "{\"version\":3,\"preset\":\"balanced\",\"fallback_enabled\":true,\"search_mode\":\"priority\",\"rank_candidates_by_quality\":true,\"release_import_mode\":\"requested_tracks\",\"upgrade_policy\":\"until_cutoff\",\"upgrade_cutoff_index\":1,\"upgrade_whole_albums\":false,\"ranked_targets\":[{\"format\":\"flac\",\"label\":\"FLAC 24-bit\",\"bit_depth\":24},{\"format\":\"flac\",\"label\":\"FLAC\"},{\"format\":\"mp3\",\"label\":\"MP3 ≥320kbps\",\"min_bitrate\":320}],\"acoustid_required\":true,\"downsample_enabled\":false,\"deep_audio_verify\":true,\"lossless_verify\":true,\"reject_unconfirmed_longer\":true,\"replace_lower_quality\":true,\"lossy_copy_enabled\":true,\"lossy_copy_codec\":\"mp3\",\"lossy_copy_bitrate\":\"256\",\"lossy_copy_delete_original\":false,\"lossy_copy_from_lossy\":false}"
           }
         ]
       },
       "asked": true,
+      "showsEndpoint": "/api/quality-profile/custom"
+    },
+    "#acoustid-reject-longer-unconfirmed": {
+      "sel": "#acoustid-reject-longer-unconfirmed",
+      "kind": "checkbox",
+      "sides": ["music", "video"],
+      "scenario": "music",
+      "from": true,
+      "to": false,
+      "saves": {
+        "requests": [
+          {
+            "method": "POST",
+            "url": "/api/quality-profile/custom/1/update",
+            "body": "{\"version\":3,\"preset\":\"balanced\",\"fallback_enabled\":true,\"search_mode\":\"priority\",\"rank_candidates_by_quality\":true,\"release_import_mode\":\"requested_tracks\",\"upgrade_policy\":\"until_cutoff\",\"upgrade_cutoff_index\":1,\"upgrade_whole_albums\":false,\"ranked_targets\":[{\"format\":\"flac\",\"label\":\"FLAC 24-bit\",\"bit_depth\":24},{\"format\":\"flac\",\"label\":\"FLAC\"},{\"format\":\"mp3\",\"label\":\"MP3 ≥320kbps\",\"min_bitrate\":320}],\"acoustid_required\":false,\"downsample_enabled\":false,\"deep_audio_verify\":true,\"lossless_verify\":true,\"reject_unconfirmed_longer\":false,\"replace_lower_quality\":true,\"lossy_copy_enabled\":true,\"lossy_copy_codec\":\"mp3\",\"lossy_copy_bitrate\":\"256\",\"lossy_copy_delete_original\":false,\"lossy_copy_from_lossy\":false}"
+          }
+        ]
+      },
+      "asked": false,
       "showsEndpoint": "/api/quality-profile/custom"
     },
     "#audio-completeness-check": {
@@ -2713,7 +2878,7 @@
           {
             "method": "POST",
             "url": "/api/quality-profile/custom/1/update",
-            "body": "{\"version\":3,\"preset\":\"balanced\",\"fallback_enabled\":true,\"search_mode\":\"priority\",\"rank_candidates_by_quality\":true,\"release_import_mode\":\"requested_tracks\",\"upgrade_policy\":\"until_cutoff\",\"upgrade_cutoff_index\":1,\"upgrade_whole_albums\":false,\"ranked_targets\":[{\"format\":\"flac\",\"label\":\"FLAC 24-bit\",\"bit_depth\":24},{\"format\":\"flac\",\"label\":\"FLAC\"},{\"format\":\"mp3\",\"label\":\"MP3 ≥320kbps\",\"min_bitrate\":320}],\"acoustid_required\":false,\"downsample_enabled\":false,\"deep_audio_verify\":false,\"lossless_verify\":true,\"replace_lower_quality\":true,\"lossy_copy_enabled\":true,\"lossy_copy_codec\":\"mp3\",\"lossy_copy_bitrate\":\"256\",\"lossy_copy_delete_original\":false}"
+            "body": "{\"version\":3,\"preset\":\"balanced\",\"fallback_enabled\":true,\"search_mode\":\"priority\",\"rank_candidates_by_quality\":true,\"release_import_mode\":\"requested_tracks\",\"upgrade_policy\":\"until_cutoff\",\"upgrade_cutoff_index\":1,\"upgrade_whole_albums\":false,\"ranked_targets\":[{\"format\":\"flac\",\"label\":\"FLAC 24-bit\",\"bit_depth\":24},{\"format\":\"flac\",\"label\":\"FLAC\"},{\"format\":\"mp3\",\"label\":\"MP3 ≥320kbps\",\"min_bitrate\":320}],\"acoustid_required\":false,\"downsample_enabled\":false,\"deep_audio_verify\":false,\"lossless_verify\":true,\"reject_unconfirmed_longer\":true,\"replace_lower_quality\":true,\"lossy_copy_enabled\":true,\"lossy_copy_codec\":\"mp3\",\"lossy_copy_bitrate\":\"256\",\"lossy_copy_delete_original\":false,\"lossy_copy_from_lossy\":false}"
           }
         ]
       },
@@ -2732,7 +2897,7 @@
           {
             "method": "POST",
             "url": "/api/quality-profile/custom/1/update",
-            "body": "{\"version\":3,\"preset\":\"balanced\",\"fallback_enabled\":true,\"search_mode\":\"priority\",\"rank_candidates_by_quality\":true,\"release_import_mode\":\"requested_tracks\",\"upgrade_policy\":\"until_cutoff\",\"upgrade_cutoff_index\":1,\"upgrade_whole_albums\":false,\"ranked_targets\":[{\"format\":\"flac\",\"label\":\"FLAC 24-bit\",\"bit_depth\":24},{\"format\":\"flac\",\"label\":\"FLAC\"},{\"format\":\"mp3\",\"label\":\"MP3 ≥320kbps\",\"min_bitrate\":320}],\"acoustid_required\":false,\"downsample_enabled\":false,\"deep_audio_verify\":true,\"lossless_verify\":false,\"replace_lower_quality\":true,\"lossy_copy_enabled\":true,\"lossy_copy_codec\":\"mp3\",\"lossy_copy_bitrate\":\"256\",\"lossy_copy_delete_original\":false}"
+            "body": "{\"version\":3,\"preset\":\"balanced\",\"fallback_enabled\":true,\"search_mode\":\"priority\",\"rank_candidates_by_quality\":true,\"release_import_mode\":\"requested_tracks\",\"upgrade_policy\":\"until_cutoff\",\"upgrade_cutoff_index\":1,\"upgrade_whole_albums\":false,\"ranked_targets\":[{\"format\":\"flac\",\"label\":\"FLAC 24-bit\",\"bit_depth\":24},{\"format\":\"flac\",\"label\":\"FLAC\"},{\"format\":\"mp3\",\"label\":\"MP3 ≥320kbps\",\"min_bitrate\":320}],\"acoustid_required\":false,\"downsample_enabled\":false,\"deep_audio_verify\":true,\"lossless_verify\":false,\"reject_unconfirmed_longer\":true,\"replace_lower_quality\":true,\"lossy_copy_enabled\":true,\"lossy_copy_codec\":\"mp3\",\"lossy_copy_bitrate\":\"256\",\"lossy_copy_delete_original\":false,\"lossy_copy_from_lossy\":false}"
           }
         ]
       },
@@ -2768,7 +2933,7 @@
           {
             "method": "POST",
             "url": "/api/quality-profile/custom/1/update",
-            "body": "{\"version\":3,\"preset\":\"balanced\",\"fallback_enabled\":true,\"search_mode\":\"priority\",\"rank_candidates_by_quality\":true,\"release_import_mode\":\"requested_tracks\",\"upgrade_policy\":\"until_cutoff\",\"upgrade_cutoff_index\":1,\"upgrade_whole_albums\":false,\"ranked_targets\":[{\"format\":\"flac\",\"label\":\"FLAC 24-bit\",\"bit_depth\":24},{\"format\":\"flac\",\"label\":\"FLAC\"},{\"format\":\"mp3\",\"label\":\"MP3 ≥320kbps\",\"min_bitrate\":320}],\"acoustid_required\":false,\"downsample_enabled\":false,\"deep_audio_verify\":true,\"lossless_verify\":true,\"replace_lower_quality\":false,\"lossy_copy_enabled\":true,\"lossy_copy_codec\":\"mp3\",\"lossy_copy_bitrate\":\"256\",\"lossy_copy_delete_original\":false}"
+            "body": "{\"version\":3,\"preset\":\"balanced\",\"fallback_enabled\":true,\"search_mode\":\"priority\",\"rank_candidates_by_quality\":true,\"release_import_mode\":\"requested_tracks\",\"upgrade_policy\":\"until_cutoff\",\"upgrade_cutoff_index\":1,\"upgrade_whole_albums\":false,\"ranked_targets\":[{\"format\":\"flac\",\"label\":\"FLAC 24-bit\",\"bit_depth\":24},{\"format\":\"flac\",\"label\":\"FLAC\"},{\"format\":\"mp3\",\"label\":\"MP3 ≥320kbps\",\"min_bitrate\":320}],\"acoustid_required\":false,\"downsample_enabled\":false,\"deep_audio_verify\":true,\"lossless_verify\":true,\"reject_unconfirmed_longer\":true,\"replace_lower_quality\":false,\"lossy_copy_enabled\":true,\"lossy_copy_codec\":\"mp3\",\"lossy_copy_bitrate\":\"256\",\"lossy_copy_delete_original\":false,\"lossy_copy_from_lossy\":false}"
           }
         ]
       },
@@ -2787,7 +2952,7 @@
           {
             "method": "POST",
             "url": "/api/quality-profile/custom/1/update",
-            "body": "{\"version\":3,\"preset\":\"balanced\",\"fallback_enabled\":true,\"search_mode\":\"priority\",\"rank_candidates_by_quality\":true,\"release_import_mode\":\"album_tracks\",\"upgrade_policy\":\"until_cutoff\",\"upgrade_cutoff_index\":1,\"upgrade_whole_albums\":false,\"ranked_targets\":[{\"format\":\"flac\",\"label\":\"FLAC 24-bit\",\"bit_depth\":24},{\"format\":\"flac\",\"label\":\"FLAC\"},{\"format\":\"mp3\",\"label\":\"MP3 ≥320kbps\",\"min_bitrate\":320}],\"acoustid_required\":false,\"downsample_enabled\":false,\"deep_audio_verify\":true,\"lossless_verify\":true,\"replace_lower_quality\":true,\"lossy_copy_enabled\":true,\"lossy_copy_codec\":\"mp3\",\"lossy_copy_bitrate\":\"256\",\"lossy_copy_delete_original\":false}"
+            "body": "{\"version\":3,\"preset\":\"balanced\",\"fallback_enabled\":true,\"search_mode\":\"priority\",\"rank_candidates_by_quality\":true,\"release_import_mode\":\"album_tracks\",\"upgrade_policy\":\"until_cutoff\",\"upgrade_cutoff_index\":1,\"upgrade_whole_albums\":false,\"ranked_targets\":[{\"format\":\"flac\",\"label\":\"FLAC 24-bit\",\"bit_depth\":24},{\"format\":\"flac\",\"label\":\"FLAC\"},{\"format\":\"mp3\",\"label\":\"MP3 ≥320kbps\",\"min_bitrate\":320}],\"acoustid_required\":false,\"downsample_enabled\":false,\"deep_audio_verify\":true,\"lossless_verify\":true,\"reject_unconfirmed_longer\":true,\"replace_lower_quality\":true,\"lossy_copy_enabled\":true,\"lossy_copy_codec\":\"mp3\",\"lossy_copy_bitrate\":\"256\",\"lossy_copy_delete_original\":false,\"lossy_copy_from_lossy\":false}"
           }
         ]
       },
@@ -3194,6 +3359,120 @@
       "asked": "off",
       "showsEndpoint": "/api/video/downloads/quality/profiles"
     },
+    "#vq-untagged": {
+      "sel": "#vq-untagged",
+      "kind": "radiogroup",
+      "sides": ["music", "video"],
+      "scenario": "music",
+      "from": "english",
+      "to": "unknown",
+      "saves": {
+        "requests": [
+          {
+            "method": "POST",
+            "url": "/api/video/downloads/quality",
+            "body": "{\"audio_language_mode\":\"prefer\",\"audio_languages\":[\"fr\"],\"cutoff_resolution\":\"1080p\",\"format_scores\":{\"7\":50},\"max_movie_gb\":40,\"min_format_score\":5,\"prefer_audio\":\"any\",\"prefer_codec\":\"hevc\",\"prefer_hdr\":\"off\",\"preferred_episode_gb\":2.5,\"rejects\":[\"cam\"],\"tiers\":[{\"enabled\":true,\"key\":\"bluray-1080p\"},{\"enabled\":true,\"key\":\"web-1080p\"},{\"enabled\":false,\"key\":\"hdtv-720p\"}],\"prefer_repack\":false,\"untagged_audio\":\"unknown\"}"
+          }
+        ]
+      },
+      "asked": "unknown",
+      "showsEndpoint": "/api/video/downloads/quality/profiles"
+    },
+    "#vq-multi": {
+      "sel": "#vq-multi",
+      "kind": "radiogroup",
+      "sides": ["music", "video"],
+      "scenario": "music",
+      "from": "match",
+      "to": "unknown",
+      "saves": {
+        "requests": [
+          {
+            "method": "POST",
+            "url": "/api/video/downloads/quality",
+            "body": "{\"audio_language_mode\":\"prefer\",\"audio_languages\":[\"fr\"],\"cutoff_resolution\":\"1080p\",\"format_scores\":{\"7\":50},\"max_movie_gb\":40,\"min_format_score\":5,\"prefer_audio\":\"any\",\"prefer_codec\":\"hevc\",\"prefer_hdr\":\"off\",\"preferred_episode_gb\":2.5,\"rejects\":[\"cam\"],\"tiers\":[{\"enabled\":true,\"key\":\"bluray-1080p\"},{\"enabled\":true,\"key\":\"web-1080p\"},{\"enabled\":false,\"key\":\"hdtv-720p\"}],\"prefer_repack\":false,\"untagged_audio\":\"english\",\"multi_audio\":\"unknown\"}"
+          }
+        ]
+      },
+      "asked": "unknown",
+      "showsEndpoint": "/api/video/downloads/quality/profiles"
+    },
+    "#vq-fallback": {
+      "sel": "#vq-fallback",
+      "kind": "checkbox",
+      "sides": ["music", "video"],
+      "scenario": "music",
+      "from": false,
+      "to": true,
+      "saves": {
+        "requests": [
+          {
+            "method": "POST",
+            "url": "/api/video/downloads/quality",
+            "body": "{\"audio_language_mode\":\"prefer\",\"audio_languages\":[\"fr\"],\"cutoff_resolution\":\"1080p\",\"format_scores\":{\"7\":50},\"max_movie_gb\":40,\"min_format_score\":5,\"prefer_audio\":\"any\",\"prefer_codec\":\"hevc\",\"prefer_hdr\":\"off\",\"preferred_episode_gb\":2.5,\"rejects\":[\"cam\"],\"tiers\":[{\"enabled\":true,\"key\":\"bluray-1080p\"},{\"enabled\":true,\"key\":\"web-1080p\"},{\"enabled\":false,\"key\":\"hdtv-720p\"}],\"prefer_repack\":false,\"untagged_audio\":\"english\",\"multi_audio\":\"match\",\"audio_fallback\":true}"
+          }
+        ]
+      },
+      "asked": true,
+      "showsEndpoint": "/api/video/downloads/quality/profiles"
+    },
+    "#vq-fallback-subs": {
+      "sel": "#vq-fallback-subs",
+      "kind": "select",
+      "sides": ["music", "video"],
+      "scenario": "music",
+      "from": "en",
+      "to": "fr",
+      "saves": {
+        "requests": [
+          {
+            "method": "POST",
+            "url": "/api/video/downloads/quality",
+            "body": "{\"audio_language_mode\":\"prefer\",\"audio_languages\":[\"fr\"],\"cutoff_resolution\":\"1080p\",\"format_scores\":{\"7\":50},\"max_movie_gb\":40,\"min_format_score\":5,\"prefer_audio\":\"any\",\"prefer_codec\":\"hevc\",\"prefer_hdr\":\"off\",\"preferred_episode_gb\":2.5,\"rejects\":[\"cam\"],\"tiers\":[{\"enabled\":true,\"key\":\"bluray-1080p\"},{\"enabled\":true,\"key\":\"web-1080p\"},{\"enabled\":false,\"key\":\"hdtv-720p\"}],\"prefer_repack\":false,\"untagged_audio\":\"english\",\"multi_audio\":\"match\",\"audio_fallback\":false,\"fallback_subtitle_language\":\"fr\"}"
+          }
+        ]
+      },
+      "asked": "fr",
+      "showsEndpoint": "/api/video/downloads/quality/profiles"
+    },
+    "#vq-lang-first": {
+      "sel": "#vq-lang-first",
+      "kind": "checkbox",
+      "sides": ["music", "video"],
+      "scenario": "music",
+      "from": false,
+      "to": true,
+      "saves": {
+        "requests": [
+          {
+            "method": "POST",
+            "url": "/api/video/downloads/quality",
+            "body": "{\"audio_language_mode\":\"prefer\",\"audio_languages\":[\"fr\"],\"cutoff_resolution\":\"1080p\",\"format_scores\":{\"7\":50},\"max_movie_gb\":40,\"min_format_score\":5,\"prefer_audio\":\"any\",\"prefer_codec\":\"hevc\",\"prefer_hdr\":\"off\",\"preferred_episode_gb\":2.5,\"rejects\":[\"cam\"],\"tiers\":[{\"enabled\":true,\"key\":\"bluray-1080p\"},{\"enabled\":true,\"key\":\"web-1080p\"},{\"enabled\":false,\"key\":\"hdtv-720p\"}],\"prefer_repack\":false,\"untagged_audio\":\"english\",\"multi_audio\":\"match\",\"audio_fallback\":false,\"fallback_subtitle_language\":\"en\",\"language_first\":true}"
+          }
+        ]
+      },
+      "asked": true,
+      "showsEndpoint": "/api/video/downloads/quality/profiles"
+    },
+    "#vq-verify-langs": {
+      "sel": "#vq-verify-langs",
+      "kind": "checkbox",
+      "sides": ["music", "video"],
+      "scenario": "music",
+      "from": false,
+      "to": true,
+      "saves": {
+        "requests": [
+          {
+            "method": "POST",
+            "url": "/api/video/downloads/quality",
+            "body": "{\"audio_language_mode\":\"prefer\",\"audio_languages\":[\"fr\"],\"cutoff_resolution\":\"1080p\",\"format_scores\":{\"7\":50},\"max_movie_gb\":40,\"min_format_score\":5,\"prefer_audio\":\"any\",\"prefer_codec\":\"hevc\",\"prefer_hdr\":\"off\",\"preferred_episode_gb\":2.5,\"rejects\":[\"cam\"],\"tiers\":[{\"enabled\":true,\"key\":\"bluray-1080p\"},{\"enabled\":true,\"key\":\"web-1080p\"},{\"enabled\":false,\"key\":\"hdtv-720p\"}],\"prefer_repack\":false,\"untagged_audio\":\"english\",\"multi_audio\":\"match\",\"audio_fallback\":false,\"fallback_subtitle_language\":\"en\",\"language_first\":false,\"verify_languages\":true}"
+          }
+        ]
+      },
+      "asked": true,
+      "showsEndpoint": "/api/video/downloads/quality/profiles"
+    },
     "#vq-library": {
       "sel": "#vq-library",
       "kind": "radiogroup",
@@ -3206,7 +3485,7 @@
           {
             "method": "POST",
             "url": "/api/video/downloads/quality",
-            "body": "{\"audio_language_mode\":\"prefer\",\"audio_languages\":[\"fr\"],\"cutoff_resolution\":\"1080p\",\"format_scores\":{\"7\":50},\"max_movie_gb\":40,\"min_format_score\":5,\"prefer_audio\":\"any\",\"prefer_codec\":\"hevc\",\"prefer_hdr\":\"off\",\"preferred_episode_gb\":2.5,\"rejects\":[\"cam\"],\"tiers\":[{\"enabled\":true,\"key\":\"bluray-1080p\"},{\"enabled\":true,\"key\":\"web-1080p\"},{\"enabled\":false,\"key\":\"hdtv-720p\"}],\"prefer_repack\":false,\"library\":\"4k\"}"
+            "body": "{\"audio_language_mode\":\"prefer\",\"audio_languages\":[\"fr\"],\"cutoff_resolution\":\"1080p\",\"format_scores\":{\"7\":50},\"max_movie_gb\":40,\"min_format_score\":5,\"prefer_audio\":\"any\",\"prefer_codec\":\"hevc\",\"prefer_hdr\":\"off\",\"preferred_episode_gb\":2.5,\"rejects\":[\"cam\"],\"tiers\":[{\"enabled\":true,\"key\":\"bluray-1080p\"},{\"enabled\":true,\"key\":\"web-1080p\"},{\"enabled\":false,\"key\":\"hdtv-720p\"}],\"prefer_repack\":false,\"untagged_audio\":\"english\",\"multi_audio\":\"match\",\"audio_fallback\":false,\"fallback_subtitle_language\":\"en\",\"language_first\":false,\"verify_languages\":false,\"library\":\"4k\"}"
           }
         ]
       },
@@ -3225,7 +3504,7 @@
           {
             "method": "POST",
             "url": "/api/video/downloads/quality",
-            "body": "{\"audio_language_mode\":\"prefer\",\"audio_languages\":[\"fr\"],\"cutoff_resolution\":\"1080p\",\"format_scores\":{\"7\":50},\"max_movie_gb\":41,\"min_format_score\":5,\"prefer_audio\":\"any\",\"prefer_codec\":\"hevc\",\"prefer_hdr\":\"off\",\"preferred_episode_gb\":2.5,\"rejects\":[\"cam\"],\"tiers\":[{\"enabled\":true,\"key\":\"bluray-1080p\"},{\"enabled\":true,\"key\":\"web-1080p\"},{\"enabled\":false,\"key\":\"hdtv-720p\"}],\"prefer_repack\":false,\"library\":\"main\"}"
+            "body": "{\"audio_language_mode\":\"prefer\",\"audio_languages\":[\"fr\"],\"cutoff_resolution\":\"1080p\",\"format_scores\":{\"7\":50},\"max_movie_gb\":41,\"min_format_score\":5,\"prefer_audio\":\"any\",\"prefer_codec\":\"hevc\",\"prefer_hdr\":\"off\",\"preferred_episode_gb\":2.5,\"rejects\":[\"cam\"],\"tiers\":[{\"enabled\":true,\"key\":\"bluray-1080p\"},{\"enabled\":true,\"key\":\"web-1080p\"},{\"enabled\":false,\"key\":\"hdtv-720p\"}],\"prefer_repack\":false,\"untagged_audio\":\"english\",\"multi_audio\":\"match\",\"audio_fallback\":false,\"fallback_subtitle_language\":\"en\",\"language_first\":false,\"verify_languages\":false,\"library\":\"main\"}"
           }
         ]
       },
@@ -3244,7 +3523,7 @@
           {
             "method": "POST",
             "url": "/api/video/downloads/quality",
-            "body": "{\"audio_language_mode\":\"prefer\",\"audio_languages\":[\"fr\"],\"cutoff_resolution\":\"1080p\",\"format_scores\":{\"7\":50},\"max_movie_gb\":40,\"min_format_score\":5,\"prefer_audio\":\"any\",\"prefer_codec\":\"hevc\",\"prefer_hdr\":\"off\",\"preferred_episode_gb\":2.5,\"rejects\":[\"cam\"],\"tiers\":[{\"enabled\":true,\"key\":\"bluray-1080p\"},{\"enabled\":true,\"key\":\"web-1080p\"},{\"enabled\":false,\"key\":\"hdtv-720p\"}],\"prefer_repack\":false,\"library\":\"main\",\"max_episode_gb\":1}"
+            "body": "{\"audio_language_mode\":\"prefer\",\"audio_languages\":[\"fr\"],\"cutoff_resolution\":\"1080p\",\"format_scores\":{\"7\":50},\"max_movie_gb\":40,\"min_format_score\":5,\"prefer_audio\":\"any\",\"prefer_codec\":\"hevc\",\"prefer_hdr\":\"off\",\"preferred_episode_gb\":2.5,\"rejects\":[\"cam\"],\"tiers\":[{\"enabled\":true,\"key\":\"bluray-1080p\"},{\"enabled\":true,\"key\":\"web-1080p\"},{\"enabled\":false,\"key\":\"hdtv-720p\"}],\"prefer_repack\":false,\"untagged_audio\":\"english\",\"multi_audio\":\"match\",\"audio_fallback\":false,\"fallback_subtitle_language\":\"en\",\"language_first\":false,\"verify_languages\":false,\"library\":\"main\",\"max_episode_gb\":1}"
           }
         ]
       },
@@ -3263,7 +3542,7 @@
           {
             "method": "POST",
             "url": "/api/video/downloads/quality",
-            "body": "{\"audio_language_mode\":\"prefer\",\"audio_languages\":[\"fr\"],\"cutoff_resolution\":\"1080p\",\"format_scores\":{\"7\":50},\"max_movie_gb\":40,\"min_format_score\":5,\"prefer_audio\":\"any\",\"prefer_codec\":\"hevc\",\"prefer_hdr\":\"off\",\"preferred_episode_gb\":2.5,\"rejects\":[\"cam\"],\"tiers\":[{\"enabled\":true,\"key\":\"bluray-1080p\"},{\"enabled\":true,\"key\":\"web-1080p\"},{\"enabled\":false,\"key\":\"hdtv-720p\"}],\"prefer_repack\":false,\"library\":\"main\",\"max_episode_gb\":0,\"preferred_movie_gb\":0.5}"
+            "body": "{\"audio_language_mode\":\"prefer\",\"audio_languages\":[\"fr\"],\"cutoff_resolution\":\"1080p\",\"format_scores\":{\"7\":50},\"max_movie_gb\":40,\"min_format_score\":5,\"prefer_audio\":\"any\",\"prefer_codec\":\"hevc\",\"prefer_hdr\":\"off\",\"preferred_episode_gb\":2.5,\"rejects\":[\"cam\"],\"tiers\":[{\"enabled\":true,\"key\":\"bluray-1080p\"},{\"enabled\":true,\"key\":\"web-1080p\"},{\"enabled\":false,\"key\":\"hdtv-720p\"}],\"prefer_repack\":false,\"untagged_audio\":\"english\",\"multi_audio\":\"match\",\"audio_fallback\":false,\"fallback_subtitle_language\":\"en\",\"language_first\":false,\"verify_languages\":false,\"library\":\"main\",\"max_episode_gb\":0,\"preferred_movie_gb\":0.5}"
           }
         ]
       },
@@ -3282,7 +3561,7 @@
           {
             "method": "POST",
             "url": "/api/video/downloads/quality",
-            "body": "{\"audio_language_mode\":\"prefer\",\"audio_languages\":[\"fr\"],\"cutoff_resolution\":\"1080p\",\"format_scores\":{\"7\":50},\"max_movie_gb\":40,\"min_format_score\":5,\"prefer_audio\":\"any\",\"prefer_codec\":\"hevc\",\"prefer_hdr\":\"off\",\"preferred_episode_gb\":2.6,\"rejects\":[\"cam\"],\"tiers\":[{\"enabled\":true,\"key\":\"bluray-1080p\"},{\"enabled\":true,\"key\":\"web-1080p\"},{\"enabled\":false,\"key\":\"hdtv-720p\"}],\"prefer_repack\":false,\"library\":\"main\",\"max_episode_gb\":0,\"preferred_movie_gb\":0}"
+            "body": "{\"audio_language_mode\":\"prefer\",\"audio_languages\":[\"fr\"],\"cutoff_resolution\":\"1080p\",\"format_scores\":{\"7\":50},\"max_movie_gb\":40,\"min_format_score\":5,\"prefer_audio\":\"any\",\"prefer_codec\":\"hevc\",\"prefer_hdr\":\"off\",\"preferred_episode_gb\":2.6,\"rejects\":[\"cam\"],\"tiers\":[{\"enabled\":true,\"key\":\"bluray-1080p\"},{\"enabled\":true,\"key\":\"web-1080p\"},{\"enabled\":false,\"key\":\"hdtv-720p\"}],\"prefer_repack\":false,\"untagged_audio\":\"english\",\"multi_audio\":\"match\",\"audio_fallback\":false,\"fallback_subtitle_language\":\"en\",\"language_first\":false,\"verify_languages\":false,\"library\":\"main\",\"max_episode_gb\":0,\"preferred_movie_gb\":0}"
           }
         ]
       },
@@ -3301,7 +3580,7 @@
           {
             "method": "POST",
             "url": "/api/video/downloads/quality",
-            "body": "{\"audio_language_mode\":\"prefer\",\"audio_languages\":[\"fr\"],\"cutoff_resolution\":\"1080p\",\"format_scores\":{\"7\":50},\"max_movie_gb\":40,\"min_format_score\":5,\"prefer_audio\":\"any\",\"prefer_codec\":\"hevc\",\"prefer_hdr\":\"off\",\"preferred_episode_gb\":2.5,\"rejects\":[\"cam\"],\"tiers\":[{\"enabled\":true,\"key\":\"bluray-1080p\"},{\"enabled\":true,\"key\":\"web-1080p\"},{\"enabled\":false,\"key\":\"hdtv-720p\"}],\"prefer_repack\":false,\"library\":\"main\",\"max_episode_gb\":0,\"preferred_movie_gb\":0,\"min_seeders\":2}"
+            "body": "{\"audio_language_mode\":\"prefer\",\"audio_languages\":[\"fr\"],\"cutoff_resolution\":\"1080p\",\"format_scores\":{\"7\":50},\"max_movie_gb\":40,\"min_format_score\":5,\"prefer_audio\":\"any\",\"prefer_codec\":\"hevc\",\"prefer_hdr\":\"off\",\"preferred_episode_gb\":2.5,\"rejects\":[\"cam\"],\"tiers\":[{\"enabled\":true,\"key\":\"bluray-1080p\"},{\"enabled\":true,\"key\":\"web-1080p\"},{\"enabled\":false,\"key\":\"hdtv-720p\"}],\"prefer_repack\":false,\"untagged_audio\":\"english\",\"multi_audio\":\"match\",\"audio_fallback\":false,\"fallback_subtitle_language\":\"en\",\"language_first\":false,\"verify_languages\":false,\"library\":\"main\",\"max_episode_gb\":0,\"preferred_movie_gb\":0,\"min_seeders\":2}"
           }
         ]
       },
@@ -3320,7 +3599,7 @@
           {
             "method": "POST",
             "url": "/api/video/downloads/quality",
-            "body": "{\"audio_language_mode\":\"prefer\",\"audio_languages\":[\"fr\"],\"cutoff_resolution\":\"1080p\",\"format_scores\":{\"7\":50},\"max_movie_gb\":40,\"min_format_score\":5,\"prefer_audio\":\"any\",\"prefer_codec\":\"hevc\",\"prefer_hdr\":\"off\",\"preferred_episode_gb\":2.5,\"rejects\":[\"cam\"],\"tiers\":[{\"enabled\":true,\"key\":\"bluray-1080p\"},{\"enabled\":true,\"key\":\"web-1080p\"},{\"enabled\":false,\"key\":\"hdtv-720p\"}],\"prefer_repack\":false,\"library\":\"main\",\"max_episode_gb\":0,\"preferred_movie_gb\":0,\"min_seeders\":1,\"season_pack_preference\":\"prefer_episodes\"}"
+            "body": "{\"audio_language_mode\":\"prefer\",\"audio_languages\":[\"fr\"],\"cutoff_resolution\":\"1080p\",\"format_scores\":{\"7\":50},\"max_movie_gb\":40,\"min_format_score\":5,\"prefer_audio\":\"any\",\"prefer_codec\":\"hevc\",\"prefer_hdr\":\"off\",\"preferred_episode_gb\":2.5,\"rejects\":[\"cam\"],\"tiers\":[{\"enabled\":true,\"key\":\"bluray-1080p\"},{\"enabled\":true,\"key\":\"web-1080p\"},{\"enabled\":false,\"key\":\"hdtv-720p\"}],\"prefer_repack\":false,\"untagged_audio\":\"english\",\"multi_audio\":\"match\",\"audio_fallback\":false,\"fallback_subtitle_language\":\"en\",\"language_first\":false,\"verify_languages\":false,\"library\":\"main\",\"max_episode_gb\":0,\"preferred_movie_gb\":0,\"min_seeders\":1,\"season_pack_preference\":\"prefer_episodes\"}"
           }
         ]
       },
@@ -3339,7 +3618,7 @@
           {
             "method": "POST",
             "url": "/api/video/downloads/quality",
-            "body": "{\"audio_language_mode\":\"prefer\",\"audio_languages\":[\"fr\"],\"cutoff_resolution\":\"1080p\",\"format_scores\":{\"7\":50},\"max_movie_gb\":40,\"min_format_score\":5,\"prefer_audio\":\"any\",\"prefer_codec\":\"hevc\",\"prefer_hdr\":\"off\",\"preferred_episode_gb\":2.5,\"rejects\":[\"cam\"],\"tiers\":[{\"enabled\":true,\"key\":\"bluray-1080p\"},{\"enabled\":true,\"key\":\"web-1080p\"},{\"enabled\":false,\"key\":\"hdtv-720p\"}],\"prefer_repack\":false,\"library\":\"main\",\"max_episode_gb\":0,\"preferred_movie_gb\":0,\"min_seeders\":1,\"season_pack_preference\":\"prefer_packs\",\"season_pack_min_missing\":4}"
+            "body": "{\"audio_language_mode\":\"prefer\",\"audio_languages\":[\"fr\"],\"cutoff_resolution\":\"1080p\",\"format_scores\":{\"7\":50},\"max_movie_gb\":40,\"min_format_score\":5,\"prefer_audio\":\"any\",\"prefer_codec\":\"hevc\",\"prefer_hdr\":\"off\",\"preferred_episode_gb\":2.5,\"rejects\":[\"cam\"],\"tiers\":[{\"enabled\":true,\"key\":\"bluray-1080p\"},{\"enabled\":true,\"key\":\"web-1080p\"},{\"enabled\":false,\"key\":\"hdtv-720p\"}],\"prefer_repack\":false,\"untagged_audio\":\"english\",\"multi_audio\":\"match\",\"audio_fallback\":false,\"fallback_subtitle_language\":\"en\",\"language_first\":false,\"verify_languages\":false,\"library\":\"main\",\"max_episode_gb\":0,\"preferred_movie_gb\":0,\"min_seeders\":1,\"season_pack_preference\":\"prefer_packs\",\"season_pack_min_missing\":4}"
           }
         ]
       },
@@ -3358,7 +3637,7 @@
           {
             "method": "POST",
             "url": "/api/video/downloads/quality",
-            "body": "{\"audio_language_mode\":\"prefer\",\"audio_languages\":[\"fr\"],\"cutoff_resolution\":\"1080p\",\"format_scores\":{\"7\":50},\"max_movie_gb\":40,\"min_format_score\":5,\"prefer_audio\":\"any\",\"prefer_codec\":\"hevc\",\"prefer_hdr\":\"off\",\"preferred_episode_gb\":2.5,\"rejects\":[\"cam\"],\"tiers\":[{\"enabled\":true,\"key\":\"bluray-1080p\"},{\"enabled\":true,\"key\":\"web-1080p\"},{\"enabled\":false,\"key\":\"hdtv-720p\"}],\"prefer_repack\":false,\"library\":\"main\",\"max_episode_gb\":0,\"preferred_movie_gb\":0,\"min_seeders\":1,\"season_pack_preference\":\"prefer_packs\",\"season_pack_min_missing\":3,\"max_season_pack_gb\":1}"
+            "body": "{\"audio_language_mode\":\"prefer\",\"audio_languages\":[\"fr\"],\"cutoff_resolution\":\"1080p\",\"format_scores\":{\"7\":50},\"max_movie_gb\":40,\"min_format_score\":5,\"prefer_audio\":\"any\",\"prefer_codec\":\"hevc\",\"prefer_hdr\":\"off\",\"preferred_episode_gb\":2.5,\"rejects\":[\"cam\"],\"tiers\":[{\"enabled\":true,\"key\":\"bluray-1080p\"},{\"enabled\":true,\"key\":\"web-1080p\"},{\"enabled\":false,\"key\":\"hdtv-720p\"}],\"prefer_repack\":false,\"untagged_audio\":\"english\",\"multi_audio\":\"match\",\"audio_fallback\":false,\"fallback_subtitle_language\":\"en\",\"language_first\":false,\"verify_languages\":false,\"library\":\"main\",\"max_episode_gb\":0,\"preferred_movie_gb\":0,\"min_seeders\":1,\"season_pack_preference\":\"prefer_packs\",\"season_pack_min_missing\":3,\"max_season_pack_gb\":1}"
           }
         ]
       },
@@ -3377,7 +3656,7 @@
           {
             "method": "POST",
             "url": "/api/video/downloads/quality",
-            "body": "{\"audio_language_mode\":\"prefer\",\"audio_languages\":[\"fr\"],\"cutoff_resolution\":\"1080p\",\"format_scores\":{\"7\":50},\"max_movie_gb\":40,\"min_format_score\":5,\"prefer_audio\":\"any\",\"prefer_codec\":\"hevc\",\"prefer_hdr\":\"off\",\"preferred_episode_gb\":2.5,\"rejects\":[\"cam\"],\"tiers\":[{\"enabled\":true,\"key\":\"bluray-1080p\"},{\"enabled\":true,\"key\":\"web-1080p\"},{\"enabled\":false,\"key\":\"hdtv-720p\"}],\"prefer_repack\":false,\"library\":\"main\",\"max_episode_gb\":0,\"preferred_movie_gb\":0,\"min_seeders\":1,\"season_pack_preference\":\"prefer_packs\",\"season_pack_min_missing\":3,\"max_season_pack_gb\":0,\"max_season_pack_episode_gb\":0.5}"
+            "body": "{\"audio_language_mode\":\"prefer\",\"audio_languages\":[\"fr\"],\"cutoff_resolution\":\"1080p\",\"format_scores\":{\"7\":50},\"max_movie_gb\":40,\"min_format_score\":5,\"prefer_audio\":\"any\",\"prefer_codec\":\"hevc\",\"prefer_hdr\":\"off\",\"preferred_episode_gb\":2.5,\"rejects\":[\"cam\"],\"tiers\":[{\"enabled\":true,\"key\":\"bluray-1080p\"},{\"enabled\":true,\"key\":\"web-1080p\"},{\"enabled\":false,\"key\":\"hdtv-720p\"}],\"prefer_repack\":false,\"untagged_audio\":\"english\",\"multi_audio\":\"match\",\"audio_fallback\":false,\"fallback_subtitle_language\":\"en\",\"language_first\":false,\"verify_languages\":false,\"library\":\"main\",\"max_episode_gb\":0,\"preferred_movie_gb\":0,\"min_seeders\":1,\"season_pack_preference\":\"prefer_packs\",\"season_pack_min_missing\":3,\"max_season_pack_gb\":0,\"max_season_pack_episode_gb\":0.5}"
           }
         ]
       },
@@ -3396,7 +3675,7 @@
           {
             "method": "POST",
             "url": "/api/video/downloads/quality",
-            "body": "{\"audio_language_mode\":\"prefer\",\"audio_languages\":[\"fr\"],\"cutoff_resolution\":\"1080p\",\"format_scores\":{\"7\":50},\"max_movie_gb\":40,\"min_format_score\":6,\"prefer_audio\":\"any\",\"prefer_codec\":\"hevc\",\"prefer_hdr\":\"off\",\"preferred_episode_gb\":2.5,\"rejects\":[\"cam\"],\"tiers\":[{\"enabled\":true,\"key\":\"bluray-1080p\"},{\"enabled\":true,\"key\":\"web-1080p\"},{\"enabled\":false,\"key\":\"hdtv-720p\"}],\"prefer_repack\":false,\"library\":\"main\",\"max_episode_gb\":0,\"preferred_movie_gb\":0,\"min_seeders\":1,\"season_pack_preference\":\"prefer_packs\",\"season_pack_min_missing\":3,\"max_season_pack_gb\":0,\"max_season_pack_episode_gb\":0}"
+            "body": "{\"audio_language_mode\":\"prefer\",\"audio_languages\":[\"fr\"],\"cutoff_resolution\":\"1080p\",\"format_scores\":{\"7\":50},\"max_movie_gb\":40,\"min_format_score\":6,\"prefer_audio\":\"any\",\"prefer_codec\":\"hevc\",\"prefer_hdr\":\"off\",\"preferred_episode_gb\":2.5,\"rejects\":[\"cam\"],\"tiers\":[{\"enabled\":true,\"key\":\"bluray-1080p\"},{\"enabled\":true,\"key\":\"web-1080p\"},{\"enabled\":false,\"key\":\"hdtv-720p\"}],\"prefer_repack\":false,\"untagged_audio\":\"english\",\"multi_audio\":\"match\",\"audio_fallback\":false,\"fallback_subtitle_language\":\"en\",\"language_first\":false,\"verify_languages\":false,\"library\":\"main\",\"max_episode_gb\":0,\"preferred_movie_gb\":0,\"min_seeders\":1,\"season_pack_preference\":\"prefer_packs\",\"season_pack_min_missing\":3,\"max_season_pack_gb\":0,\"max_season_pack_episode_gb\":0}"
           }
         ]
       },
@@ -3663,6 +3942,24 @@
       "asked": "live",
       "shows": ["library.watch_root_modes./app/Transfer"]
     },
+    "#best-copy": {
+      "sel": "#best-copy",
+      "kind": "checkbox",
+      "sides": ["music", "video"],
+      "scenario": "music",
+      "from": false,
+      "to": true,
+      "saves": {
+        "requests": [
+          {
+            "method": "PUT",
+            "url": "/api/library/best-copy",
+            "body": "{\"enabled\":true}"
+          }
+        ]
+      },
+      "asked": true
+    },
     "#staging-path": {
       "sel": "#staging-path",
       "kind": "text",
@@ -3837,6 +4134,204 @@
       "asked": "guard-probe",
       "shows": ["library.secondary_album_titles"]
     },
+    "#extra-library-classical-enabled": {
+      "sel": "#extra-library-classical-enabled",
+      "kind": "checkbox",
+      "sides": ["music", "video"],
+      "scenario": "music",
+      "from": false,
+      "to": true,
+      "saves": {
+        "settings": {
+          "library": {
+            "extra_libraries": [
+              {
+                "id": "classical",
+                "enabled": true,
+                "name": "Classical",
+                "path": "/music-classical",
+                "genres": "classical",
+                "keywords": "",
+                "unmatched": false,
+                "match_holiday": false
+              }
+            ],
+            "music_paths": ["/music-classical"]
+          }
+        }
+      },
+      "asked": true,
+      "shows": ["library.extra_libraries", "library.music_paths"]
+    },
+    "#extra-library-classical-path": {
+      "sel": "#extra-library-classical-path",
+      "kind": "text",
+      "sides": ["music", "video"],
+      "scenario": "music",
+      "from": "/music-classical",
+      "to": "/music-classical-guard",
+      "saves": {
+        "settings": {
+          "library": {
+            "extra_libraries": [
+              {
+                "id": "classical",
+                "enabled": false,
+                "name": "Classical",
+                "path": "/music-classical-guard",
+                "genres": "classical",
+                "keywords": "",
+                "unmatched": false,
+                "match_holiday": false
+              }
+            ]
+          }
+        }
+      },
+      "before": ["Unlock"],
+      "asked": "/music-classical-guard",
+      "shows": ["library.extra_libraries"]
+    },
+    "#extra-library-classical-name": {
+      "sel": "#extra-library-classical-name",
+      "kind": "text",
+      "sides": ["music", "video"],
+      "scenario": "music",
+      "from": "Classical",
+      "to": "Classical-guard",
+      "saves": {
+        "settings": {
+          "library": {
+            "extra_libraries": [
+              {
+                "id": "classical",
+                "enabled": false,
+                "name": "Classical-guard",
+                "path": "/music-classical",
+                "genres": "classical",
+                "keywords": "",
+                "unmatched": false,
+                "match_holiday": false
+              }
+            ]
+          }
+        }
+      },
+      "asked": "Classical-guard",
+      "shows": ["library.extra_libraries"]
+    },
+    "#extra-library-classical-genres": {
+      "sel": "#extra-library-classical-genres",
+      "kind": "text",
+      "sides": ["music", "video"],
+      "scenario": "music",
+      "from": "classical",
+      "to": "classical-guard",
+      "saves": {
+        "settings": {
+          "library": {
+            "extra_libraries": [
+              {
+                "id": "classical",
+                "enabled": false,
+                "name": "Classical",
+                "path": "/music-classical",
+                "genres": "classical-guard",
+                "keywords": "",
+                "unmatched": false,
+                "match_holiday": false
+              }
+            ]
+          }
+        }
+      },
+      "asked": "classical-guard",
+      "shows": ["library.extra_libraries"]
+    },
+    "#extra-library-classical-keywords": {
+      "sel": "#extra-library-classical-keywords",
+      "kind": "text",
+      "sides": ["music", "video"],
+      "scenario": "music",
+      "from": "",
+      "to": "guard-probe",
+      "saves": {
+        "settings": {
+          "library": {
+            "extra_libraries": [
+              {
+                "id": "classical",
+                "enabled": false,
+                "name": "Classical",
+                "path": "/music-classical",
+                "genres": "classical",
+                "keywords": "guard-probe",
+                "unmatched": false,
+                "match_holiday": false
+              }
+            ]
+          }
+        }
+      },
+      "asked": "guard-probe",
+      "shows": ["library.extra_libraries"]
+    },
+    "#extra-library-classical-unmatched": {
+      "sel": "#extra-library-classical-unmatched",
+      "kind": "checkbox",
+      "sides": ["music", "video"],
+      "scenario": "music",
+      "from": false,
+      "to": true,
+      "saves": {
+        "settings": {
+          "library": {
+            "extra_libraries": [
+              {
+                "id": "classical",
+                "enabled": false,
+                "name": "Classical",
+                "path": "/music-classical",
+                "genres": "classical",
+                "keywords": "",
+                "unmatched": true,
+                "match_holiday": false
+              }
+            ]
+          }
+        }
+      },
+      "asked": true,
+      "shows": ["library.extra_libraries"]
+    },
+    "#extra-library-classical-holiday": {
+      "sel": "#extra-library-classical-holiday",
+      "kind": "checkbox",
+      "sides": ["music", "video"],
+      "scenario": "music",
+      "from": false,
+      "to": true,
+      "saves": {
+        "settings": {
+          "library": {
+            "extra_libraries": [
+              {
+                "id": "classical",
+                "enabled": false,
+                "name": "Classical",
+                "path": "/music-classical",
+                "genres": "classical",
+                "keywords": "",
+                "unmatched": false,
+                "match_holiday": true
+              }
+            ]
+          }
+        }
+      },
+      "asked": true,
+      "shows": ["library.extra_libraries"]
+    },
     "input[type=\"text\"][aria-label=\"Sample folder\"][placeholder=\"/samples or C:\\\\Samples\"]": {
       "sel": "input[type=\"text\"][aria-label=\"Sample folder\"][placeholder=\"/samples or C:\\\\Samples\"]",
       "weak": "context",
@@ -3926,7 +4421,7 @@
           {
             "method": "POST",
             "url": "/api/video/downloads/config",
-            "body": "{\"download_path\":\"/downloads-guard\",\"movies_path\":\"/media/movies\",\"tv_path\":\"/media/tv\",\"anime_path\":\"\",\"movies_additional_paths\":[\"/media/movies2\"],\"tv_additional_paths\":[],\"youtube_path\":\"/media/youtube\",\"movies_4k_enabled\":true,\"movies_4k_path\":\"/media/movies-4k\",\"tv_4k_enabled\":false,\"tv_4k_path\":\"\",\"seed_ratio_goal\":1.5,\"seed_time_goal_hours\":0,\"seed_remove_data\":true,\"seed_mode\":\"client\",\"seed_overrides\":{},\"usenet_remove_completed\":\"history\",\"redownload_failed\":true}"
+            "body": "{\"download_path\":\"/downloads-guard\",\"movies_path\":\"/media/movies\",\"tv_path\":\"/media/tv\",\"anime_path\":\"\",\"movies_additional_paths\":[\"/media/movies2\"],\"tv_additional_paths\":[],\"youtube_path\":\"/media/youtube\",\"movies_4k_enabled\":true,\"movies_4k_path\":\"/media/movies-4k\",\"tv_4k_enabled\":false,\"tv_4k_path\":\"\",\"seed_ratio_goal\":1.5,\"seed_time_goal_hours\":0,\"seed_remove_data\":true,\"seed_mode\":\"client\",\"seed_overrides\":{},\"usenet_remove_completed\":\"history\",\"redownload_failed\":true,\"block_unsafe_files\":true,\"slow_min_kbps\":0,\"slow_max_eta_hours\":0}"
           }
         ]
       },
@@ -3965,7 +4460,7 @@
           {
             "method": "POST",
             "url": "/api/video/import/folder/settings",
-            "body": "{\"path\":\"/media/import-guard\",\"auto\":true}"
+            "body": "{\"path\":\"/media/import-guard\",\"auto\":true,\"adopt\":false}"
           }
         ]
       },
@@ -3985,11 +4480,30 @@
           {
             "method": "POST",
             "url": "/api/video/import/folder/settings",
-            "body": "{\"path\":\"/media/import\",\"auto\":false}"
+            "body": "{\"path\":\"/media/import\",\"auto\":false,\"adopt\":false}"
           }
         ]
       },
       "asked": false,
+      "showsEndpoint": "/api/video/import/folder/settings"
+    },
+    "#video-adopt-client": {
+      "sel": "#video-adopt-client",
+      "kind": "checkbox",
+      "sides": ["music", "video"],
+      "scenario": "music",
+      "from": false,
+      "to": true,
+      "saves": {
+        "requests": [
+          {
+            "method": "POST",
+            "url": "/api/video/import/folder/settings",
+            "body": "{\"path\":\"/media/import\",\"auto\":true,\"adopt\":true}"
+          }
+        ]
+      },
+      "asked": true,
       "showsEndpoint": "/api/video/import/folder/settings"
     },
     "#video-movies-path": {
@@ -4004,7 +4518,7 @@
           {
             "method": "POST",
             "url": "/api/video/downloads/config",
-            "body": "{\"download_path\":\"/downloads\",\"movies_path\":\"/media/movies-guard\",\"tv_path\":\"/media/tv\",\"anime_path\":\"\",\"movies_additional_paths\":[\"/media/movies2\"],\"tv_additional_paths\":[],\"youtube_path\":\"/media/youtube\",\"movies_4k_enabled\":true,\"movies_4k_path\":\"/media/movies-4k\",\"tv_4k_enabled\":false,\"tv_4k_path\":\"\",\"seed_ratio_goal\":1.5,\"seed_time_goal_hours\":0,\"seed_remove_data\":true,\"seed_mode\":\"client\",\"seed_overrides\":{},\"usenet_remove_completed\":\"history\",\"redownload_failed\":true}"
+            "body": "{\"download_path\":\"/downloads\",\"movies_path\":\"/media/movies-guard\",\"tv_path\":\"/media/tv\",\"anime_path\":\"\",\"movies_additional_paths\":[\"/media/movies2\"],\"tv_additional_paths\":[],\"youtube_path\":\"/media/youtube\",\"movies_4k_enabled\":true,\"movies_4k_path\":\"/media/movies-4k\",\"tv_4k_enabled\":false,\"tv_4k_path\":\"\",\"seed_ratio_goal\":1.5,\"seed_time_goal_hours\":0,\"seed_remove_data\":true,\"seed_mode\":\"client\",\"seed_overrides\":{},\"usenet_remove_completed\":\"history\",\"redownload_failed\":true,\"block_unsafe_files\":true,\"slow_min_kbps\":0,\"slow_max_eta_hours\":0}"
           }
         ]
       },
@@ -4024,7 +4538,7 @@
           {
             "method": "POST",
             "url": "/api/video/downloads/config",
-            "body": "{\"download_path\":\"/downloads\",\"movies_path\":\"/media/movies\",\"tv_path\":\"/media/tv-guard\",\"anime_path\":\"\",\"movies_additional_paths\":[\"/media/movies2\"],\"tv_additional_paths\":[],\"youtube_path\":\"/media/youtube\",\"movies_4k_enabled\":true,\"movies_4k_path\":\"/media/movies-4k\",\"tv_4k_enabled\":false,\"tv_4k_path\":\"\",\"seed_ratio_goal\":1.5,\"seed_time_goal_hours\":0,\"seed_remove_data\":true,\"seed_mode\":\"client\",\"seed_overrides\":{},\"usenet_remove_completed\":\"history\",\"redownload_failed\":true}"
+            "body": "{\"download_path\":\"/downloads\",\"movies_path\":\"/media/movies\",\"tv_path\":\"/media/tv-guard\",\"anime_path\":\"\",\"movies_additional_paths\":[\"/media/movies2\"],\"tv_additional_paths\":[],\"youtube_path\":\"/media/youtube\",\"movies_4k_enabled\":true,\"movies_4k_path\":\"/media/movies-4k\",\"tv_4k_enabled\":false,\"tv_4k_path\":\"\",\"seed_ratio_goal\":1.5,\"seed_time_goal_hours\":0,\"seed_remove_data\":true,\"seed_mode\":\"client\",\"seed_overrides\":{},\"usenet_remove_completed\":\"history\",\"redownload_failed\":true,\"block_unsafe_files\":true,\"slow_min_kbps\":0,\"slow_max_eta_hours\":0}"
           }
         ]
       },
@@ -4044,7 +4558,7 @@
           {
             "method": "POST",
             "url": "/api/video/downloads/config",
-            "body": "{\"download_path\":\"/downloads\",\"movies_path\":\"/media/movies\",\"tv_path\":\"/media/tv\",\"anime_path\":\"guard-probe\",\"movies_additional_paths\":[\"/media/movies2\"],\"tv_additional_paths\":[],\"youtube_path\":\"/media/youtube\",\"movies_4k_enabled\":true,\"movies_4k_path\":\"/media/movies-4k\",\"tv_4k_enabled\":false,\"tv_4k_path\":\"\",\"seed_ratio_goal\":1.5,\"seed_time_goal_hours\":0,\"seed_remove_data\":true,\"seed_mode\":\"client\",\"seed_overrides\":{},\"usenet_remove_completed\":\"history\",\"redownload_failed\":true}"
+            "body": "{\"download_path\":\"/downloads\",\"movies_path\":\"/media/movies\",\"tv_path\":\"/media/tv\",\"anime_path\":\"guard-probe\",\"movies_additional_paths\":[\"/media/movies2\"],\"tv_additional_paths\":[],\"youtube_path\":\"/media/youtube\",\"movies_4k_enabled\":true,\"movies_4k_path\":\"/media/movies-4k\",\"tv_4k_enabled\":false,\"tv_4k_path\":\"\",\"seed_ratio_goal\":1.5,\"seed_time_goal_hours\":0,\"seed_remove_data\":true,\"seed_mode\":\"client\",\"seed_overrides\":{},\"usenet_remove_completed\":\"history\",\"redownload_failed\":true,\"block_unsafe_files\":true,\"slow_min_kbps\":0,\"slow_max_eta_hours\":0}"
           }
         ]
       },
@@ -4064,7 +4578,7 @@
           {
             "method": "POST",
             "url": "/api/video/downloads/config",
-            "body": "{\"download_path\":\"/downloads\",\"movies_path\":\"/media/movies\",\"tv_path\":\"/media/tv\",\"anime_path\":\"\",\"movies_additional_paths\":[\"/media/movies2\"],\"tv_additional_paths\":[],\"youtube_path\":\"/media/youtube-guard\",\"movies_4k_enabled\":true,\"movies_4k_path\":\"/media/movies-4k\",\"tv_4k_enabled\":false,\"tv_4k_path\":\"\",\"seed_ratio_goal\":1.5,\"seed_time_goal_hours\":0,\"seed_remove_data\":true,\"seed_mode\":\"client\",\"seed_overrides\":{},\"usenet_remove_completed\":\"history\",\"redownload_failed\":true}"
+            "body": "{\"download_path\":\"/downloads\",\"movies_path\":\"/media/movies\",\"tv_path\":\"/media/tv\",\"anime_path\":\"\",\"movies_additional_paths\":[\"/media/movies2\"],\"tv_additional_paths\":[],\"youtube_path\":\"/media/youtube-guard\",\"movies_4k_enabled\":true,\"movies_4k_path\":\"/media/movies-4k\",\"tv_4k_enabled\":false,\"tv_4k_path\":\"\",\"seed_ratio_goal\":1.5,\"seed_time_goal_hours\":0,\"seed_remove_data\":true,\"seed_mode\":\"client\",\"seed_overrides\":{},\"usenet_remove_completed\":\"history\",\"redownload_failed\":true,\"block_unsafe_files\":true,\"slow_min_kbps\":0,\"slow_max_eta_hours\":0}"
           }
         ]
       },
@@ -4084,7 +4598,7 @@
           {
             "method": "POST",
             "url": "/api/video/downloads/config",
-            "body": "{\"download_path\":\"/downloads\",\"movies_path\":\"/media/movies\",\"tv_path\":\"/media/tv\",\"anime_path\":\"\",\"movies_additional_paths\":[\"/media/movies2\"],\"tv_additional_paths\":[],\"youtube_path\":\"/media/youtube\",\"movies_4k_enabled\":false,\"movies_4k_path\":\"/media/movies-4k\",\"tv_4k_enabled\":false,\"tv_4k_path\":\"\",\"seed_ratio_goal\":1.5,\"seed_time_goal_hours\":0,\"seed_remove_data\":true,\"seed_mode\":\"client\",\"seed_overrides\":{},\"usenet_remove_completed\":\"history\",\"redownload_failed\":true}"
+            "body": "{\"download_path\":\"/downloads\",\"movies_path\":\"/media/movies\",\"tv_path\":\"/media/tv\",\"anime_path\":\"\",\"movies_additional_paths\":[\"/media/movies2\"],\"tv_additional_paths\":[],\"youtube_path\":\"/media/youtube\",\"movies_4k_enabled\":false,\"movies_4k_path\":\"/media/movies-4k\",\"tv_4k_enabled\":false,\"tv_4k_path\":\"\",\"seed_ratio_goal\":1.5,\"seed_time_goal_hours\":0,\"seed_remove_data\":true,\"seed_mode\":\"client\",\"seed_overrides\":{},\"usenet_remove_completed\":\"history\",\"redownload_failed\":true,\"block_unsafe_files\":true,\"slow_min_kbps\":0,\"slow_max_eta_hours\":0}"
           }
         ]
       },
@@ -4103,7 +4617,7 @@
           {
             "method": "POST",
             "url": "/api/video/downloads/config",
-            "body": "{\"download_path\":\"/downloads\",\"movies_path\":\"/media/movies\",\"tv_path\":\"/media/tv\",\"anime_path\":\"\",\"movies_additional_paths\":[\"/media/movies2\"],\"tv_additional_paths\":[],\"youtube_path\":\"/media/youtube\",\"movies_4k_enabled\":true,\"movies_4k_path\":\"/media/movies-4k-guard\",\"tv_4k_enabled\":false,\"tv_4k_path\":\"\",\"seed_ratio_goal\":1.5,\"seed_time_goal_hours\":0,\"seed_remove_data\":true,\"seed_mode\":\"client\",\"seed_overrides\":{},\"usenet_remove_completed\":\"history\",\"redownload_failed\":true}"
+            "body": "{\"download_path\":\"/downloads\",\"movies_path\":\"/media/movies\",\"tv_path\":\"/media/tv\",\"anime_path\":\"\",\"movies_additional_paths\":[\"/media/movies2\"],\"tv_additional_paths\":[],\"youtube_path\":\"/media/youtube\",\"movies_4k_enabled\":true,\"movies_4k_path\":\"/media/movies-4k-guard\",\"tv_4k_enabled\":false,\"tv_4k_path\":\"\",\"seed_ratio_goal\":1.5,\"seed_time_goal_hours\":0,\"seed_remove_data\":true,\"seed_mode\":\"client\",\"seed_overrides\":{},\"usenet_remove_completed\":\"history\",\"redownload_failed\":true,\"block_unsafe_files\":true,\"slow_min_kbps\":0,\"slow_max_eta_hours\":0}"
           }
         ]
       },
@@ -4123,7 +4637,7 @@
           {
             "method": "POST",
             "url": "/api/video/downloads/config",
-            "body": "{\"download_path\":\"/downloads\",\"movies_path\":\"/media/movies\",\"tv_path\":\"/media/tv\",\"anime_path\":\"\",\"movies_additional_paths\":[\"/media/movies2\"],\"tv_additional_paths\":[],\"youtube_path\":\"/media/youtube\",\"movies_4k_enabled\":true,\"movies_4k_path\":\"/media/movies-4k\",\"tv_4k_enabled\":true,\"tv_4k_path\":\"\",\"seed_ratio_goal\":1.5,\"seed_time_goal_hours\":0,\"seed_remove_data\":true,\"seed_mode\":\"client\",\"seed_overrides\":{},\"usenet_remove_completed\":\"history\",\"redownload_failed\":true}"
+            "body": "{\"download_path\":\"/downloads\",\"movies_path\":\"/media/movies\",\"tv_path\":\"/media/tv\",\"anime_path\":\"\",\"movies_additional_paths\":[\"/media/movies2\"],\"tv_additional_paths\":[],\"youtube_path\":\"/media/youtube\",\"movies_4k_enabled\":true,\"movies_4k_path\":\"/media/movies-4k\",\"tv_4k_enabled\":true,\"tv_4k_path\":\"\",\"seed_ratio_goal\":1.5,\"seed_time_goal_hours\":0,\"seed_remove_data\":true,\"seed_mode\":\"client\",\"seed_overrides\":{},\"usenet_remove_completed\":\"history\",\"redownload_failed\":true,\"block_unsafe_files\":true,\"slow_min_kbps\":0,\"slow_max_eta_hours\":0}"
           }
         ]
       },
@@ -4142,7 +4656,7 @@
           {
             "method": "POST",
             "url": "/api/video/downloads/config",
-            "body": "{\"download_path\":\"/downloads\",\"movies_path\":\"/media/movies\",\"tv_path\":\"/media/tv\",\"anime_path\":\"\",\"movies_additional_paths\":[\"/media/movies2\"],\"tv_additional_paths\":[],\"youtube_path\":\"/media/youtube\",\"movies_4k_enabled\":true,\"movies_4k_path\":\"/media/movies-4k\",\"tv_4k_enabled\":false,\"tv_4k_path\":\"guard-probe\",\"seed_ratio_goal\":1.5,\"seed_time_goal_hours\":0,\"seed_remove_data\":true,\"seed_mode\":\"client\",\"seed_overrides\":{},\"usenet_remove_completed\":\"history\",\"redownload_failed\":true}"
+            "body": "{\"download_path\":\"/downloads\",\"movies_path\":\"/media/movies\",\"tv_path\":\"/media/tv\",\"anime_path\":\"\",\"movies_additional_paths\":[\"/media/movies2\"],\"tv_additional_paths\":[],\"youtube_path\":\"/media/youtube\",\"movies_4k_enabled\":true,\"movies_4k_path\":\"/media/movies-4k\",\"tv_4k_enabled\":false,\"tv_4k_path\":\"guard-probe\",\"seed_ratio_goal\":1.5,\"seed_time_goal_hours\":0,\"seed_remove_data\":true,\"seed_mode\":\"client\",\"seed_overrides\":{},\"usenet_remove_completed\":\"history\",\"redownload_failed\":true,\"block_unsafe_files\":true,\"slow_min_kbps\":0,\"slow_max_eta_hours\":0}"
           }
         ]
       },
@@ -5038,12 +5552,30 @@
           {
             "method": "POST",
             "url": "/api/video/downloads/config",
-            "body": "{\"download_path\":\"/downloads\",\"movies_path\":\"/media/movies\",\"tv_path\":\"/media/tv\",\"anime_path\":\"\",\"movies_additional_paths\":[\"/media/movies2-guard\"],\"tv_additional_paths\":[],\"youtube_path\":\"/media/youtube\",\"movies_4k_enabled\":true,\"movies_4k_path\":\"/media/movies-4k\",\"tv_4k_enabled\":false,\"tv_4k_path\":\"\",\"seed_ratio_goal\":1.5,\"seed_time_goal_hours\":0,\"seed_remove_data\":true,\"seed_mode\":\"client\",\"seed_overrides\":{},\"usenet_remove_completed\":\"history\",\"redownload_failed\":true}"
+            "body": "{\"download_path\":\"/downloads\",\"movies_path\":\"/media/movies\",\"tv_path\":\"/media/tv\",\"anime_path\":\"\",\"movies_additional_paths\":[\"/media/movies2-guard\"],\"tv_additional_paths\":[],\"youtube_path\":\"/media/youtube\",\"movies_4k_enabled\":true,\"movies_4k_path\":\"/media/movies-4k\",\"tv_4k_enabled\":false,\"tv_4k_path\":\"\",\"seed_ratio_goal\":1.5,\"seed_time_goal_hours\":0,\"seed_remove_data\":true,\"seed_mode\":\"client\",\"seed_overrides\":{},\"usenet_remove_completed\":\"history\",\"redownload_failed\":true,\"block_unsafe_files\":true,\"slow_min_kbps\":0,\"slow_max_eta_hours\":0}"
           }
         ]
       },
       "asked": "/media/movies2-guard",
       "showsEndpoint": "/api/video/downloads/config"
+    },
+    "input[data-folder-check=\"video\"][data-folder-label=\"Stream folder\"][data-folder-role=\"existing\"][data-folder-own]": {
+      "sel": "input[data-folder-check=\"video\"][data-folder-label=\"Stream folder\"][data-folder-role=\"existing\"][data-folder-own]",
+      "kind": "text",
+      "sides": ["music", "video"],
+      "scenario": "music",
+      "from": "/mnt/streams",
+      "to": "/mnt/streams-guard",
+      "saves": {
+        "requests": [
+          {
+            "method": "PUT",
+            "url": "/api/video/stream-folders",
+            "body": "{\"paths\":[\"/mnt/streams-guard\"]}"
+          }
+        ]
+      },
+      "asked": "/mnt/streams-guard"
     },
     "#file-organization-enabled": {
       "sel": "#file-organization-enabled",
@@ -5869,6 +6401,399 @@
       "asked": false,
       "shows": ["metadata_enhancement.lrclib_cache_player"]
     },
+    "input[data-lyrics-toggle=\"lrclib\"]": {
+      "sel": "input[data-lyrics-toggle=\"lrclib\"]",
+      "kind": "checkbox",
+      "sides": ["music", "video"],
+      "scenario": "music",
+      "from": true,
+      "to": false,
+      "saves": {
+        "settings": {
+          "metadata_enhancement": {
+            "lyrics_sources": {
+              "order": [
+                "lrclib",
+                "paxsenix",
+                "lyricsplus",
+                "betterlyrics",
+                "lrcred",
+                "netease",
+                "musixmatch"
+              ],
+              "enabled": {
+                "lrclib": false,
+                "paxsenix": false,
+                "lyricsplus": false,
+                "betterlyrics": false,
+                "lrcred": false,
+                "netease": false,
+                "musixmatch": false
+              },
+              "prefer_word_synced": true
+            }
+          }
+        }
+      },
+      "asked": false,
+      "shows": [
+        "metadata_enhancement.lyrics_sources.enabled.betterlyrics",
+        "metadata_enhancement.lyrics_sources.enabled.lrclib",
+        "metadata_enhancement.lyrics_sources.enabled.lrcred",
+        "metadata_enhancement.lyrics_sources.enabled.lyricsplus",
+        "metadata_enhancement.lyrics_sources.enabled.musixmatch",
+        "metadata_enhancement.lyrics_sources.enabled.netease",
+        "metadata_enhancement.lyrics_sources.enabled.paxsenix",
+        "metadata_enhancement.lyrics_sources.order",
+        "metadata_enhancement.lyrics_sources.prefer_word_synced"
+      ]
+    },
+    "input[data-lyrics-toggle=\"paxsenix\"]": {
+      "sel": "input[data-lyrics-toggle=\"paxsenix\"]",
+      "kind": "checkbox",
+      "sides": ["music", "video"],
+      "scenario": "music",
+      "from": false,
+      "to": true,
+      "saves": {
+        "settings": {
+          "metadata_enhancement": {
+            "lyrics_sources": {
+              "order": [
+                "lrclib",
+                "paxsenix",
+                "lyricsplus",
+                "betterlyrics",
+                "lrcred",
+                "netease",
+                "musixmatch"
+              ],
+              "enabled": {
+                "lrclib": true,
+                "paxsenix": true,
+                "lyricsplus": false,
+                "betterlyrics": false,
+                "lrcred": false,
+                "netease": false,
+                "musixmatch": false
+              },
+              "prefer_word_synced": true
+            }
+          }
+        }
+      },
+      "asked": true,
+      "shows": [
+        "metadata_enhancement.lyrics_sources.enabled.betterlyrics",
+        "metadata_enhancement.lyrics_sources.enabled.lrclib",
+        "metadata_enhancement.lyrics_sources.enabled.lrcred",
+        "metadata_enhancement.lyrics_sources.enabled.lyricsplus",
+        "metadata_enhancement.lyrics_sources.enabled.musixmatch",
+        "metadata_enhancement.lyrics_sources.enabled.netease",
+        "metadata_enhancement.lyrics_sources.enabled.paxsenix",
+        "metadata_enhancement.lyrics_sources.order",
+        "metadata_enhancement.lyrics_sources.prefer_word_synced"
+      ]
+    },
+    "input[data-lyrics-toggle=\"lyricsplus\"]": {
+      "sel": "input[data-lyrics-toggle=\"lyricsplus\"]",
+      "kind": "checkbox",
+      "sides": ["music", "video"],
+      "scenario": "music",
+      "from": false,
+      "to": true,
+      "saves": {
+        "settings": {
+          "metadata_enhancement": {
+            "lyrics_sources": {
+              "order": [
+                "lrclib",
+                "paxsenix",
+                "lyricsplus",
+                "betterlyrics",
+                "lrcred",
+                "netease",
+                "musixmatch"
+              ],
+              "enabled": {
+                "lrclib": true,
+                "paxsenix": false,
+                "lyricsplus": true,
+                "betterlyrics": false,
+                "lrcred": false,
+                "netease": false,
+                "musixmatch": false
+              },
+              "prefer_word_synced": true
+            }
+          }
+        }
+      },
+      "asked": true,
+      "shows": [
+        "metadata_enhancement.lyrics_sources.enabled.betterlyrics",
+        "metadata_enhancement.lyrics_sources.enabled.lrclib",
+        "metadata_enhancement.lyrics_sources.enabled.lrcred",
+        "metadata_enhancement.lyrics_sources.enabled.lyricsplus",
+        "metadata_enhancement.lyrics_sources.enabled.musixmatch",
+        "metadata_enhancement.lyrics_sources.enabled.netease",
+        "metadata_enhancement.lyrics_sources.enabled.paxsenix",
+        "metadata_enhancement.lyrics_sources.order",
+        "metadata_enhancement.lyrics_sources.prefer_word_synced"
+      ]
+    },
+    "input[data-lyrics-toggle=\"betterlyrics\"]": {
+      "sel": "input[data-lyrics-toggle=\"betterlyrics\"]",
+      "kind": "checkbox",
+      "sides": ["music", "video"],
+      "scenario": "music",
+      "from": false,
+      "to": true,
+      "saves": {
+        "settings": {
+          "metadata_enhancement": {
+            "lyrics_sources": {
+              "order": [
+                "lrclib",
+                "paxsenix",
+                "lyricsplus",
+                "betterlyrics",
+                "lrcred",
+                "netease",
+                "musixmatch"
+              ],
+              "enabled": {
+                "lrclib": true,
+                "paxsenix": false,
+                "lyricsplus": false,
+                "betterlyrics": true,
+                "lrcred": false,
+                "netease": false,
+                "musixmatch": false
+              },
+              "prefer_word_synced": true
+            }
+          }
+        }
+      },
+      "asked": true,
+      "shows": [
+        "metadata_enhancement.lyrics_sources.enabled.betterlyrics",
+        "metadata_enhancement.lyrics_sources.enabled.lrclib",
+        "metadata_enhancement.lyrics_sources.enabled.lrcred",
+        "metadata_enhancement.lyrics_sources.enabled.lyricsplus",
+        "metadata_enhancement.lyrics_sources.enabled.musixmatch",
+        "metadata_enhancement.lyrics_sources.enabled.netease",
+        "metadata_enhancement.lyrics_sources.enabled.paxsenix",
+        "metadata_enhancement.lyrics_sources.order",
+        "metadata_enhancement.lyrics_sources.prefer_word_synced"
+      ]
+    },
+    "input[data-lyrics-toggle=\"lrcred\"]": {
+      "sel": "input[data-lyrics-toggle=\"lrcred\"]",
+      "kind": "checkbox",
+      "sides": ["music", "video"],
+      "scenario": "music",
+      "from": false,
+      "to": true,
+      "saves": {
+        "settings": {
+          "metadata_enhancement": {
+            "lyrics_sources": {
+              "order": [
+                "lrclib",
+                "paxsenix",
+                "lyricsplus",
+                "betterlyrics",
+                "lrcred",
+                "netease",
+                "musixmatch"
+              ],
+              "enabled": {
+                "lrclib": true,
+                "paxsenix": false,
+                "lyricsplus": false,
+                "betterlyrics": false,
+                "lrcred": true,
+                "netease": false,
+                "musixmatch": false
+              },
+              "prefer_word_synced": true
+            }
+          }
+        }
+      },
+      "asked": true,
+      "shows": [
+        "metadata_enhancement.lyrics_sources.enabled.betterlyrics",
+        "metadata_enhancement.lyrics_sources.enabled.lrclib",
+        "metadata_enhancement.lyrics_sources.enabled.lrcred",
+        "metadata_enhancement.lyrics_sources.enabled.lyricsplus",
+        "metadata_enhancement.lyrics_sources.enabled.musixmatch",
+        "metadata_enhancement.lyrics_sources.enabled.netease",
+        "metadata_enhancement.lyrics_sources.enabled.paxsenix",
+        "metadata_enhancement.lyrics_sources.order",
+        "metadata_enhancement.lyrics_sources.prefer_word_synced"
+      ]
+    },
+    "input[data-lyrics-toggle=\"netease\"]": {
+      "sel": "input[data-lyrics-toggle=\"netease\"]",
+      "kind": "checkbox",
+      "sides": ["music", "video"],
+      "scenario": "music",
+      "from": false,
+      "to": true,
+      "saves": {
+        "settings": {
+          "metadata_enhancement": {
+            "lyrics_sources": {
+              "order": [
+                "lrclib",
+                "paxsenix",
+                "lyricsplus",
+                "betterlyrics",
+                "lrcred",
+                "netease",
+                "musixmatch"
+              ],
+              "enabled": {
+                "lrclib": true,
+                "paxsenix": false,
+                "lyricsplus": false,
+                "betterlyrics": false,
+                "lrcred": false,
+                "netease": true,
+                "musixmatch": false
+              },
+              "prefer_word_synced": true
+            }
+          }
+        }
+      },
+      "asked": true,
+      "shows": [
+        "metadata_enhancement.lyrics_sources.enabled.betterlyrics",
+        "metadata_enhancement.lyrics_sources.enabled.lrclib",
+        "metadata_enhancement.lyrics_sources.enabled.lrcred",
+        "metadata_enhancement.lyrics_sources.enabled.lyricsplus",
+        "metadata_enhancement.lyrics_sources.enabled.musixmatch",
+        "metadata_enhancement.lyrics_sources.enabled.netease",
+        "metadata_enhancement.lyrics_sources.enabled.paxsenix",
+        "metadata_enhancement.lyrics_sources.order",
+        "metadata_enhancement.lyrics_sources.prefer_word_synced"
+      ]
+    },
+    "input[data-lyrics-toggle=\"musixmatch\"]": {
+      "sel": "input[data-lyrics-toggle=\"musixmatch\"]",
+      "kind": "checkbox",
+      "sides": ["music", "video"],
+      "scenario": "music",
+      "from": false,
+      "to": true,
+      "saves": {
+        "settings": {
+          "metadata_enhancement": {
+            "lyrics_sources": {
+              "order": [
+                "lrclib",
+                "paxsenix",
+                "lyricsplus",
+                "betterlyrics",
+                "lrcred",
+                "netease",
+                "musixmatch"
+              ],
+              "enabled": {
+                "lrclib": true,
+                "paxsenix": false,
+                "lyricsplus": false,
+                "betterlyrics": false,
+                "lrcred": false,
+                "netease": false,
+                "musixmatch": true
+              },
+              "prefer_word_synced": true
+            }
+          }
+        }
+      },
+      "asked": true,
+      "shows": [
+        "metadata_enhancement.lyrics_sources.enabled.betterlyrics",
+        "metadata_enhancement.lyrics_sources.enabled.lrclib",
+        "metadata_enhancement.lyrics_sources.enabled.lrcred",
+        "metadata_enhancement.lyrics_sources.enabled.lyricsplus",
+        "metadata_enhancement.lyrics_sources.enabled.musixmatch",
+        "metadata_enhancement.lyrics_sources.enabled.netease",
+        "metadata_enhancement.lyrics_sources.enabled.paxsenix",
+        "metadata_enhancement.lyrics_sources.order",
+        "metadata_enhancement.lyrics_sources.prefer_word_synced"
+      ]
+    },
+    "#lyrics-prefer-word-sync": {
+      "sel": "#lyrics-prefer-word-sync",
+      "kind": "checkbox",
+      "sides": ["music", "video"],
+      "scenario": "music",
+      "from": true,
+      "to": false,
+      "saves": {
+        "settings": {
+          "metadata_enhancement": {
+            "lyrics_sources": {
+              "order": [
+                "lrclib",
+                "paxsenix",
+                "lyricsplus",
+                "betterlyrics",
+                "lrcred",
+                "netease",
+                "musixmatch"
+              ],
+              "enabled": {
+                "lrclib": true,
+                "paxsenix": false,
+                "lyricsplus": false,
+                "betterlyrics": false,
+                "lrcred": false,
+                "netease": false,
+                "musixmatch": false
+              },
+              "prefer_word_synced": false
+            }
+          }
+        }
+      },
+      "asked": false,
+      "shows": [
+        "metadata_enhancement.lyrics_sources.enabled.betterlyrics",
+        "metadata_enhancement.lyrics_sources.enabled.lrclib",
+        "metadata_enhancement.lyrics_sources.enabled.lrcred",
+        "metadata_enhancement.lyrics_sources.enabled.lyricsplus",
+        "metadata_enhancement.lyrics_sources.enabled.musixmatch",
+        "metadata_enhancement.lyrics_sources.enabled.netease",
+        "metadata_enhancement.lyrics_sources.enabled.paxsenix",
+        "metadata_enhancement.lyrics_sources.order",
+        "metadata_enhancement.lyrics_sources.prefer_word_synced"
+      ]
+    },
+    "#lyrics-ai-enabled": {
+      "sel": "#lyrics-ai-enabled",
+      "kind": "checkbox",
+      "sides": ["music", "video"],
+      "scenario": "music",
+      "from": false,
+      "to": true,
+      "saves": {
+        "settings": {
+          "lyrics_ai": {
+            "enabled": true
+          }
+        }
+      },
+      "asked": true,
+      "shows": ["lyrics_ai.enabled"]
+    },
     "#whisper-lyrics-enabled": {
       "sel": "#whisper-lyrics-enabled",
       "kind": "checkbox",
@@ -5902,6 +6827,23 @@
       },
       "asked": false,
       "shows": ["post_processing.replaygain_enabled"]
+    },
+    "#replaygain-at-download": {
+      "sel": "#replaygain-at-download",
+      "kind": "checkbox",
+      "sides": ["music", "video"],
+      "scenario": "music",
+      "from": true,
+      "to": false,
+      "saves": {
+        "settings": {
+          "post_processing": {
+            "replaygain_at_download": false
+          }
+        }
+      },
+      "asked": false,
+      "shows": ["post_processing.replaygain_at_download"]
     },
     "#duration-tolerance-seconds": {
       "sel": "#duration-tolerance-seconds",
@@ -5970,6 +6912,23 @@
       },
       "asked": false,
       "shows": ["metadata_enhancement.tags.feat_in_title"]
+    },
+    "#preferred-script": {
+      "sel": "#preferred-script",
+      "kind": "select",
+      "sides": ["music", "video"],
+      "scenario": "music",
+      "from": "original",
+      "to": "english",
+      "saves": {
+        "settings": {
+          "metadata_enhancement": {
+            "preferred_script": "english"
+          }
+        }
+      },
+      "asked": "english",
+      "shows": ["metadata_enhancement.preferred_script"]
     },
     "#embed-spotify": {
       "sel": "#embed-spotify",
@@ -7426,6 +8385,53 @@
       "asked": "6",
       "shows": ["genre_whitelist.max_genres"]
     },
+    "#genre-source-preferred": {
+      "sel": "#genre-source-preferred",
+      "kind": "select",
+      "sides": ["music", "video"],
+      "scenario": "music",
+      "from": "",
+      "to": "discogs",
+      "saves": {
+        "settings": {
+          "genre_whitelist": {
+            "preferred_source": "discogs"
+          }
+        }
+      },
+      "asked": "discogs",
+      "shows": ["genre_whitelist.preferred_source"]
+    },
+    "#genre-unify-names": {
+      "sel": "#genre-unify-names",
+      "kind": "checkbox",
+      "sides": ["music", "video"],
+      "scenario": "music",
+      "from": false,
+      "to": true,
+      "saves": {
+        "settings": {
+          "genre_whitelist": {
+            "unify_names": true
+          }
+        }
+      },
+      "asked": true,
+      "shows": ["genre_whitelist.unify_names"]
+    },
+    "[data-stg-new=\"library\"] #stg-view-library-tags #stg-library-tags-music input[type=\"checkbox\"] |108": {
+      "sel": "[data-stg-new=\"library\"] #stg-view-library-tags #stg-library-tags-music input[type=\"checkbox\"]",
+      "nth": 108,
+      "weak": "position",
+      "kind": "checkbox",
+      "sides": ["music", "video"],
+      "scenario": "music",
+      "from": true,
+      "to": false,
+      "saves": null,
+      "asked": false,
+      "noSave": "Managed library preset: these pick which recommended settings the preset applies, and are only read when Apply is pressed (which saves each picked setting)"
+    },
     "#audiobook-embed-metadata": {
       "sel": "#audiobook-embed-metadata",
       "kind": "checkbox",
@@ -7792,6 +8798,17 @@
       },
       "asked": false,
       "showsEndpoint": "/api/video/organization"
+    },
+    "#vo-hardlinks-folder": {
+      "sel": "#vo-hardlinks-folder",
+      "kind": "text",
+      "sides": ["music", "video"],
+      "scenario": "music",
+      "from": "",
+      "to": "guard-probe",
+      "saves": null,
+      "asked": "guard-probe",
+      "noSave": "Check hardlinks (#2763): the folder to test, read only when Check hardlinks is pressed; nothing is saved"
     },
     "#vo-verify": {
       "sel": "#vo-verify",
@@ -8694,6 +9711,27 @@
       "asked": "bars",
       "shows": ["ui_appearance.sidebar_visualizer"]
     },
+    "#i18n-language": {
+      "sel": "#i18n-language",
+      "kind": "select",
+      "sides": ["music", "video"],
+      "scenario": "music",
+      "from": "en",
+      "to": null,
+      "saves": null,
+      "noSave": "Interface language: picking one posts /api/i18n/preference and reloads the page, it writes no /api/settings key"
+    },
+    "[data-card=\"common.language.title\"] [data-row] input[type=\"file\"]": {
+      "sel": "[data-card=\"common.language.title\"] [data-row] input[type=\"file\"]",
+      "weak": "context",
+      "kind": "file",
+      "sides": ["music", "video"],
+      "scenario": "music",
+      "from": "",
+      "to": null,
+      "saves": null,
+      "noSave": "Load a translation file: the picker posts the pack to /api/i18n/upload, it writes no /api/settings key"
+    },
     "#particles-enabled": {
       "sel": "#particles-enabled",
       "kind": "checkbox",
@@ -9080,6 +10118,23 @@
       },
       "asked": true,
       "shows": ["security.require_login"]
+    },
+    "#security-session-days": {
+      "sel": "#security-session-days",
+      "kind": "select",
+      "sides": ["music", "video"],
+      "scenario": "music",
+      "from": "30",
+      "to": "0",
+      "saves": {
+        "settings": {
+          "security": {
+            "session_days": 0
+          }
+        }
+      },
+      "asked": "0",
+      "shows": ["security.session_days"]
     },
     "#security-share-connected-accounts": {
       "sel": "#security-share-connected-accounts",
@@ -9741,6 +10796,108 @@
       },
       "asked": "guard-secret",
       "shows": ["seerr_compat.seerr_api_key"]
+    },
+    "#rmab-enabled": {
+      "sel": "#rmab-enabled",
+      "kind": "checkbox",
+      "sides": ["music", "video"],
+      "scenario": "music",
+      "from": false,
+      "to": true,
+      "saves": {
+        "settings": {
+          "readmeabook": {
+            "enabled": true
+          }
+        }
+      },
+      "asked": true,
+      "shows": ["readmeabook.enabled"]
+    },
+    "#rmab-url": {
+      "sel": "#rmab-url",
+      "kind": "text",
+      "sides": ["music", "video"],
+      "scenario": "music",
+      "from": "",
+      "to": "http://guard.example:4321",
+      "saves": {
+        "settings": {
+          "readmeabook": {
+            "url": "http://guard.example:4321"
+          }
+        }
+      },
+      "asked": "http://guard.example:4321",
+      "shows": ["readmeabook.url"]
+    },
+    "#rmab-token": {
+      "sel": "#rmab-token",
+      "kind": "text",
+      "sides": ["music", "video"],
+      "scenario": "music",
+      "from": "",
+      "to": "guard-secret",
+      "saves": {
+        "settings": {
+          "readmeabook": {
+            "api_token": "guard-secret"
+          }
+        }
+      },
+      "asked": "guard-secret",
+      "shows": ["readmeabook.api_token"]
+    },
+    "#rmab-unmatched": {
+      "sel": "#rmab-unmatched",
+      "kind": "select",
+      "sides": ["music", "video"],
+      "scenario": "music",
+      "from": "hold",
+      "to": "profile",
+      "saves": {
+        "settings": {
+          "readmeabook": {
+            "unmatched": "profile"
+          }
+        }
+      },
+      "asked": "profile",
+      "shows": ["readmeabook.unmatched"]
+    },
+    "#rmab-take-searching": {
+      "sel": "#rmab-take-searching",
+      "kind": "checkbox",
+      "sides": ["music", "video"],
+      "scenario": "music",
+      "from": false,
+      "to": true,
+      "saves": {
+        "settings": {
+          "readmeabook": {
+            "take_searching": true
+          }
+        }
+      },
+      "asked": true,
+      "shows": ["readmeabook.take_searching"]
+    },
+    "#rmab-interval": {
+      "sel": "#rmab-interval",
+      "kind": "number",
+      "sides": ["music", "video"],
+      "scenario": "music",
+      "from": "60",
+      "to": "61",
+      "saves": {
+        "settings": {
+          "readmeabook": {
+            "interval_seconds": 61
+          }
+        }
+      },
+      "asked": "61",
+      "shows": ["readmeabook.interval_seconds"]
     },
     "#imgcache-max-mb": {
       "sel": "#imgcache-max-mb",
@@ -12454,7 +13611,7 @@
           {
             "method": "POST",
             "url": "/api/video/downloads/config",
-            "body": "{\"download_path\":\"/downloads\",\"movies_path\":\"/media/movies\",\"tv_path\":\"/media/tv\",\"anime_path\":\"\",\"movies_additional_paths\":[\"/media/movies2\"],\"tv_additional_paths\":[],\"youtube_path\":\"/media/youtube\",\"movies_4k_enabled\":true,\"movies_4k_path\":\"/media/movies-4k\",\"tv_4k_enabled\":false,\"tv_4k_path\":\"\",\"seed_ratio_goal\":1.5,\"seed_time_goal_hours\":0,\"seed_remove_data\":true,\"seed_mode\":\"client\",\"seed_overrides\":{\"3\":{\"ratio\":0.1}},\"usenet_remove_completed\":\"history\",\"redownload_failed\":true}"
+            "body": "{\"download_path\":\"/downloads\",\"movies_path\":\"/media/movies\",\"tv_path\":\"/media/tv\",\"anime_path\":\"\",\"movies_additional_paths\":[\"/media/movies2\"],\"tv_additional_paths\":[],\"youtube_path\":\"/media/youtube\",\"movies_4k_enabled\":true,\"movies_4k_path\":\"/media/movies-4k\",\"tv_4k_enabled\":false,\"tv_4k_path\":\"\",\"seed_ratio_goal\":1.5,\"seed_time_goal_hours\":0,\"seed_remove_data\":true,\"seed_mode\":\"client\",\"seed_overrides\":{\"3\":{\"ratio\":0.1}},\"usenet_remove_completed\":\"history\",\"redownload_failed\":true,\"block_unsafe_files\":true,\"slow_min_kbps\":0,\"slow_max_eta_hours\":0}"
           }
         ]
       },
@@ -12473,7 +13630,7 @@
           {
             "method": "POST",
             "url": "/api/video/downloads/config",
-            "body": "{\"download_path\":\"/downloads\",\"movies_path\":\"/media/movies\",\"tv_path\":\"/media/tv\",\"anime_path\":\"\",\"movies_additional_paths\":[\"/media/movies2\"],\"tv_additional_paths\":[],\"youtube_path\":\"/media/youtube\",\"movies_4k_enabled\":true,\"movies_4k_path\":\"/media/movies-4k\",\"tv_4k_enabled\":false,\"tv_4k_path\":\"\",\"seed_ratio_goal\":1.5,\"seed_time_goal_hours\":0,\"seed_remove_data\":true,\"seed_mode\":\"client\",\"seed_overrides\":{\"3\":{\"hours\":1}},\"usenet_remove_completed\":\"history\",\"redownload_failed\":true}"
+            "body": "{\"download_path\":\"/downloads\",\"movies_path\":\"/media/movies\",\"tv_path\":\"/media/tv\",\"anime_path\":\"\",\"movies_additional_paths\":[\"/media/movies2\"],\"tv_additional_paths\":[],\"youtube_path\":\"/media/youtube\",\"movies_4k_enabled\":true,\"movies_4k_path\":\"/media/movies-4k\",\"tv_4k_enabled\":false,\"tv_4k_path\":\"\",\"seed_ratio_goal\":1.5,\"seed_time_goal_hours\":0,\"seed_remove_data\":true,\"seed_mode\":\"client\",\"seed_overrides\":{\"3\":{\"hours\":1}},\"usenet_remove_completed\":\"history\",\"redownload_failed\":true,\"block_unsafe_files\":true,\"slow_min_kbps\":0,\"slow_max_eta_hours\":0}"
           }
         ]
       },
@@ -12492,7 +13649,7 @@
           {
             "method": "POST",
             "url": "/api/video/downloads/config",
-            "body": "{\"download_path\":\"/downloads\",\"movies_path\":\"/media/movies\",\"tv_path\":\"/media/tv\",\"anime_path\":\"\",\"movies_additional_paths\":[\"/media/movies2\"],\"tv_additional_paths\":[],\"youtube_path\":\"/media/youtube\",\"movies_4k_enabled\":true,\"movies_4k_path\":\"/media/movies-4k\",\"tv_4k_enabled\":false,\"tv_4k_path\":\"\",\"seed_ratio_goal\":1.5,\"seed_time_goal_hours\":0,\"seed_remove_data\":true,\"seed_mode\":\"client\",\"seed_overrides\":{\"3\":{\"pack_hours\":1}},\"usenet_remove_completed\":\"history\",\"redownload_failed\":true}"
+            "body": "{\"download_path\":\"/downloads\",\"movies_path\":\"/media/movies\",\"tv_path\":\"/media/tv\",\"anime_path\":\"\",\"movies_additional_paths\":[\"/media/movies2\"],\"tv_additional_paths\":[],\"youtube_path\":\"/media/youtube\",\"movies_4k_enabled\":true,\"movies_4k_path\":\"/media/movies-4k\",\"tv_4k_enabled\":false,\"tv_4k_path\":\"\",\"seed_ratio_goal\":1.5,\"seed_time_goal_hours\":0,\"seed_remove_data\":true,\"seed_mode\":\"client\",\"seed_overrides\":{\"3\":{\"pack_hours\":1}},\"usenet_remove_completed\":\"history\",\"redownload_failed\":true,\"block_unsafe_files\":true,\"slow_min_kbps\":0,\"slow_max_eta_hours\":0}"
           }
         ]
       },
@@ -12663,7 +13820,7 @@
               {
                 "method": "POST",
                 "url": "/api/quality-profile/custom/1/update",
-                "body": "{\"version\":3,\"preset\":\"balanced\",\"fallback_enabled\":true,\"search_mode\":\"priority\",\"rank_candidates_by_quality\":true,\"release_import_mode\":\"requested_tracks\",\"upgrade_policy\":\"until_cutoff\",\"upgrade_cutoff_index\":1,\"upgrade_whole_albums\":false,\"ranked_targets\":[{\"format\":\"flac\",\"label\":\"FLAC\"},{\"format\":\"flac\",\"label\":\"FLAC 24-bit\",\"bit_depth\":24},{\"format\":\"mp3\",\"label\":\"MP3 ≥320kbps\",\"min_bitrate\":320}],\"acoustid_required\":false,\"downsample_enabled\":false,\"deep_audio_verify\":true,\"lossless_verify\":true,\"replace_lower_quality\":true,\"lossy_copy_enabled\":true,\"lossy_copy_codec\":\"mp3\",\"lossy_copy_bitrate\":\"256\",\"lossy_copy_delete_original\":false}"
+                "body": "{\"version\":3,\"preset\":\"balanced\",\"fallback_enabled\":true,\"search_mode\":\"priority\",\"rank_candidates_by_quality\":true,\"release_import_mode\":\"requested_tracks\",\"upgrade_policy\":\"until_cutoff\",\"upgrade_cutoff_index\":1,\"upgrade_whole_albums\":false,\"ranked_targets\":[{\"format\":\"flac\",\"label\":\"FLAC\"},{\"format\":\"flac\",\"label\":\"FLAC 24-bit\",\"bit_depth\":24},{\"format\":\"mp3\",\"label\":\"MP3 ≥320kbps\",\"min_bitrate\":320}],\"acoustid_required\":false,\"downsample_enabled\":false,\"deep_audio_verify\":true,\"lossless_verify\":true,\"reject_unconfirmed_longer\":true,\"replace_lower_quality\":true,\"lossy_copy_enabled\":true,\"lossy_copy_codec\":\"mp3\",\"lossy_copy_bitrate\":\"256\",\"lossy_copy_delete_original\":false,\"lossy_copy_from_lossy\":false}"
               }
             ]
           }
@@ -12676,7 +13833,7 @@
               {
                 "method": "POST",
                 "url": "/api/quality-profile/custom/1/update",
-                "body": "{\"version\":3,\"preset\":\"balanced\",\"fallback_enabled\":true,\"search_mode\":\"priority\",\"rank_candidates_by_quality\":true,\"release_import_mode\":\"requested_tracks\",\"upgrade_policy\":\"until_cutoff\",\"upgrade_cutoff_index\":1,\"upgrade_whole_albums\":false,\"ranked_targets\":[{\"format\":\"flac\",\"label\":\"FLAC\"},{\"format\":\"flac\",\"label\":\"FLAC 24-bit\",\"bit_depth\":24}],\"acoustid_required\":false,\"downsample_enabled\":false,\"deep_audio_verify\":true,\"lossless_verify\":true,\"replace_lower_quality\":true,\"lossy_copy_enabled\":true,\"lossy_copy_codec\":\"mp3\",\"lossy_copy_bitrate\":\"256\",\"lossy_copy_delete_original\":false}"
+                "body": "{\"version\":3,\"preset\":\"balanced\",\"fallback_enabled\":true,\"search_mode\":\"priority\",\"rank_candidates_by_quality\":true,\"release_import_mode\":\"requested_tracks\",\"upgrade_policy\":\"until_cutoff\",\"upgrade_cutoff_index\":1,\"upgrade_whole_albums\":false,\"ranked_targets\":[{\"format\":\"flac\",\"label\":\"FLAC\"},{\"format\":\"flac\",\"label\":\"FLAC 24-bit\",\"bit_depth\":24}],\"acoustid_required\":false,\"downsample_enabled\":false,\"deep_audio_verify\":true,\"lossless_verify\":true,\"reject_unconfirmed_longer\":true,\"replace_lower_quality\":true,\"lossy_copy_enabled\":true,\"lossy_copy_codec\":\"mp3\",\"lossy_copy_bitrate\":\"256\",\"lossy_copy_delete_original\":false,\"lossy_copy_from_lossy\":false}"
               }
             ]
           }
@@ -12689,7 +13846,7 @@
               {
                 "method": "POST",
                 "url": "/api/quality-profile/custom/1/update",
-                "body": "{\"version\":3,\"preset\":\"balanced\",\"fallback_enabled\":true,\"search_mode\":\"priority\",\"rank_candidates_by_quality\":true,\"release_import_mode\":\"requested_tracks\",\"upgrade_policy\":\"until_cutoff\",\"upgrade_cutoff_index\":1,\"upgrade_whole_albums\":false,\"ranked_targets\":[{\"format\":\"flac\",\"label\":\"FLAC\"},{\"format\":\"flac\",\"label\":\"FLAC 24-bit\",\"bit_depth\":24},{\"format\":\"alac\",\"label\":\"ALAC\"}],\"acoustid_required\":false,\"downsample_enabled\":false,\"deep_audio_verify\":true,\"lossless_verify\":true,\"replace_lower_quality\":true,\"lossy_copy_enabled\":true,\"lossy_copy_codec\":\"mp3\",\"lossy_copy_bitrate\":\"256\",\"lossy_copy_delete_original\":false}"
+                "body": "{\"version\":3,\"preset\":\"balanced\",\"fallback_enabled\":true,\"search_mode\":\"priority\",\"rank_candidates_by_quality\":true,\"release_import_mode\":\"requested_tracks\",\"upgrade_policy\":\"until_cutoff\",\"upgrade_cutoff_index\":1,\"upgrade_whole_albums\":false,\"ranked_targets\":[{\"format\":\"flac\",\"label\":\"FLAC\"},{\"format\":\"flac\",\"label\":\"FLAC 24-bit\",\"bit_depth\":24},{\"format\":\"alac\",\"label\":\"ALAC\"}],\"acoustid_required\":false,\"downsample_enabled\":false,\"deep_audio_verify\":true,\"lossless_verify\":true,\"reject_unconfirmed_longer\":true,\"replace_lower_quality\":true,\"lossy_copy_enabled\":true,\"lossy_copy_codec\":\"mp3\",\"lossy_copy_bitrate\":\"256\",\"lossy_copy_delete_original\":false,\"lossy_copy_from_lossy\":false}"
               }
             ]
           }
@@ -12907,7 +14064,7 @@
               {
                 "method": "POST",
                 "url": "/api/quality-profile/custom",
-                "body": "{\"version\":3,\"preset\":\"balanced\",\"fallback_enabled\":true,\"search_mode\":\"priority\",\"rank_candidates_by_quality\":true,\"release_import_mode\":\"requested_tracks\",\"upgrade_policy\":\"until_cutoff\",\"upgrade_cutoff_index\":1,\"upgrade_whole_albums\":false,\"ranked_targets\":[{\"format\":\"flac\",\"label\":\"FLAC 24-bit\",\"bit_depth\":24},{\"format\":\"flac\",\"label\":\"FLAC\"},{\"format\":\"mp3\",\"label\":\"MP3 ≥320kbps\",\"min_bitrate\":320}],\"acoustid_required\":false,\"downsample_enabled\":false,\"deep_audio_verify\":true,\"lossless_verify\":true,\"replace_lower_quality\":true,\"lossy_copy_enabled\":true,\"lossy_copy_codec\":\"mp3\",\"lossy_copy_bitrate\":\"256\",\"lossy_copy_delete_original\":false,\"name\":\"Guard\"}"
+                "body": "{\"version\":3,\"preset\":\"balanced\",\"fallback_enabled\":true,\"search_mode\":\"priority\",\"rank_candidates_by_quality\":true,\"release_import_mode\":\"requested_tracks\",\"upgrade_policy\":\"until_cutoff\",\"upgrade_cutoff_index\":1,\"upgrade_whole_albums\":false,\"ranked_targets\":[{\"format\":\"flac\",\"label\":\"FLAC 24-bit\",\"bit_depth\":24},{\"format\":\"flac\",\"label\":\"FLAC\"},{\"format\":\"mp3\",\"label\":\"MP3 ≥320kbps\",\"min_bitrate\":320}],\"acoustid_required\":false,\"downsample_enabled\":false,\"deep_audio_verify\":true,\"lossless_verify\":true,\"reject_unconfirmed_longer\":true,\"replace_lower_quality\":true,\"lossy_copy_enabled\":true,\"lossy_copy_codec\":\"mp3\",\"lossy_copy_bitrate\":\"256\",\"lossy_copy_delete_original\":false,\"lossy_copy_from_lossy\":false,\"name\":\"Guard\"}"
               }
             ]
           }
@@ -13090,6 +14247,12 @@
     },
     "#stg-pill-connections-notifications": {
       "id": "stg-pill-connections-notifications",
+      "count": 1,
+      "sides": ["music", "video"],
+      "scenario": "music"
+    },
+    "#stg-pill-connections-games": {
+      "id": "stg-pill-connections-games",
       "count": 1,
       "sides": ["music", "video"],
       "scenario": "music"
@@ -13592,6 +14755,13 @@
       "sides": ["music", "video"],
       "scenario": "music"
     },
+    "#dlchain-tabs \"Games\"": {
+      "label": "Games",
+      "anchor": "dlchain-tabs",
+      "count": 1,
+      "sides": ["music", "video"],
+      "scenario": "music"
+    },
     "#test-all-sources-btn": {
       "id": "test-all-sources-btn",
       "count": 1,
@@ -13895,7 +15065,13 @@
     "#prowlarr-settings-container \"More about this setting\"": {
       "label": "More about this setting",
       "anchor": "prowlarr-settings-container",
-      "count": 7,
+      "count": 8,
+      "sides": ["music", "video"],
+      "scenario": "music"
+    },
+    "#jackett-test-btn": {
+      "id": "jackett-test-btn",
+      "count": 1,
       "sides": ["music", "video"],
       "scenario": "music"
     },
@@ -13946,6 +15122,13 @@
       "sides": ["music", "video"],
       "scenario": "music"
     },
+    "#stg-libdl-filter \"Games\"": {
+      "label": "Games",
+      "anchor": "stg-libdl-filter",
+      "count": 1,
+      "sides": ["music", "video"],
+      "scenario": "music"
+    },
     "#libdl-card-music \"Configure Music\"": {
       "label": "Configure Music",
       "anchor": "libdl-card-music",
@@ -13984,6 +15167,27 @@
     "#libdl-card-video_library-2 \"Edit policies\"": {
       "label": "Edit policies",
       "anchor": "libdl-card-video_library-2",
+      "count": 1,
+      "sides": ["music", "video"],
+      "scenario": "music"
+    },
+    "#libdl-card-games \"Configure Games download sources\"": {
+      "label": "Configure Games download sources",
+      "anchor": "libdl-card-games",
+      "count": 1,
+      "sides": ["music", "video"],
+      "scenario": "music"
+    },
+    "#libdl-card-games \"Folders\"": {
+      "label": "Folders",
+      "anchor": "libdl-card-games",
+      "count": 1,
+      "sides": ["music", "video"],
+      "scenario": "music"
+    },
+    "#libdl-card-games \"Edit policies\"": {
+      "label": "Edit policies",
+      "anchor": "libdl-card-games",
       "count": 1,
       "sides": ["music", "video"],
       "scenario": "music"
@@ -14051,6 +15255,13 @@
       "sides": ["music", "video"],
       "scenario": "music"
     },
+    "#stg-behaviour-kind \"Games\"": {
+      "label": "Games",
+      "anchor": "stg-behaviour-kind",
+      "count": 1,
+      "sides": ["music", "video"],
+      "scenario": "music"
+    },
     "#stg-behaviour-shared \"More about this setting\"": {
       "label": "More about this setting",
       "anchor": "stg-behaviour-shared",
@@ -14068,14 +15279,14 @@
     "#stg-behaviour-shared \"Edit\"": {
       "label": "Edit",
       "anchor": "stg-behaviour-shared",
-      "count": 3,
+      "count": 4,
       "sides": ["music", "video"],
       "scenario": "music"
     },
     "#stg-behaviour-music \"More about this setting\"": {
       "label": "More about this setting",
       "anchor": "stg-behaviour-music",
-      "count": 13,
+      "count": 14,
       "sides": ["music", "video"],
       "scenario": "music"
     },
@@ -14089,6 +15300,27 @@
     "#version-mismatch-min-count-row \"More about this setting\"": {
       "label": "More about this setting",
       "anchor": "version-mismatch-min-count-row",
+      "count": 1,
+      "sides": ["music", "video"],
+      "scenario": "music"
+    },
+    "#wishlist-release-filter \"Everything\"": {
+      "label": "Everything",
+      "anchor": "wishlist-release-filter",
+      "count": 1,
+      "sides": ["music", "video"],
+      "scenario": "music"
+    },
+    "#wishlist-release-filter \"My Watchlist rules\"": {
+      "label": "My Watchlist rules",
+      "anchor": "wishlist-release-filter",
+      "count": 1,
+      "sides": ["music", "video"],
+      "scenario": "music"
+    },
+    "#wishlist-release-filter \"Pick\"": {
+      "label": "Pick",
+      "anchor": "wishlist-release-filter",
       "count": 1,
       "sides": ["music", "video"],
       "scenario": "music"
@@ -14110,6 +15342,27 @@
     "#video-redownload-failed-group \"More about this setting\"": {
       "label": "More about this setting",
       "anchor": "video-redownload-failed-group",
+      "count": 1,
+      "sides": ["music", "video"],
+      "scenario": "music"
+    },
+    "#video-block-unsafe-group \"More about this setting\"": {
+      "label": "More about this setting",
+      "anchor": "video-block-unsafe-group",
+      "count": 1,
+      "sides": ["music", "video"],
+      "scenario": "music"
+    },
+    "#video-slow-floor-group \"More about this setting\"": {
+      "label": "More about this setting",
+      "anchor": "video-slow-floor-group",
+      "count": 1,
+      "sides": ["music", "video"],
+      "scenario": "music"
+    },
+    "#video-slow-eta-group \"More about this setting\"": {
+      "label": "More about this setting",
+      "anchor": "video-slow-eta-group",
       "count": 1,
       "sides": ["music", "video"],
       "scenario": "music"
@@ -14770,7 +16023,7 @@
     "#stg-view-quality-music \"More about this setting\"": {
       "label": "More about this setting",
       "anchor": "stg-view-quality-music",
-      "count": 9,
+      "count": 10,
       "sides": ["music", "video"],
       "scenario": "music"
     },
@@ -14875,12 +16128,12 @@
     "#lossy-copy-options \"More about this setting\"": {
       "label": "More about this setting",
       "anchor": "lossy-copy-options",
-      "count": 1,
+      "count": 2,
       "sides": ["music", "video"],
       "scenario": "music"
     },
-    "#stg-view-quality-music \"Checks and imports· 5 · AcoustID-verified only, ffmpeg check, FLAC decode, repla\"": {
-      "label": "Checks and imports· 5 · AcoustID-verified only, ffmpeg check, FLAC decode, repla",
+    "#stg-view-quality-music \"Checks and imports· 6 · AcoustID-verified only, longer and unconfirmed, ffmpeg c\"": {
+      "label": "Checks and imports· 6 · AcoustID-verified only, longer and unconfirmed, ffmpeg c",
       "anchor": "stg-view-quality-music",
       "count": 1,
       "sides": ["music", "video"],
@@ -14910,7 +16163,7 @@
     "#stg-view-quality-video \"More about this setting\"": {
       "label": "More about this setting",
       "anchor": "stg-view-quality-video",
-      "count": 9,
+      "count": 14,
       "sides": ["music", "video"],
       "scenario": "music"
     },
@@ -15015,6 +16268,34 @@
     "#vq-lang-mode \"Require\"": {
       "label": "Require",
       "anchor": "vq-lang-mode",
+      "count": 1,
+      "sides": ["music", "video"],
+      "scenario": "music"
+    },
+    "#vq-untagged \"English\"": {
+      "label": "English",
+      "anchor": "vq-untagged",
+      "count": 1,
+      "sides": ["music", "video"],
+      "scenario": "music"
+    },
+    "#vq-untagged \"Unknown\"": {
+      "label": "Unknown",
+      "anchor": "vq-untagged",
+      "count": 1,
+      "sides": ["music", "video"],
+      "scenario": "music"
+    },
+    "#vq-multi \"Counts as a match\"": {
+      "label": "Counts as a match",
+      "anchor": "vq-multi",
+      "count": 1,
+      "sides": ["music", "video"],
+      "scenario": "music"
+    },
+    "#vq-multi \"Unknown\"": {
+      "label": "Unknown",
+      "anchor": "vq-multi",
       "count": 1,
       "sides": ["music", "video"],
       "scenario": "music"
@@ -15173,10 +16454,17 @@
       "sides": ["music", "video"],
       "scenario": "music"
     },
+    "#stg-library-folders-kind \"Games\"": {
+      "label": "Games",
+      "anchor": "stg-library-folders-kind",
+      "count": 1,
+      "sides": ["music", "video"],
+      "scenario": "music"
+    },
     "#stg-library-folders-music \"More about this setting\"": {
       "label": "More about this setting",
       "anchor": "stg-library-folders-music",
-      "count": 7,
+      "count": 8,
       "sides": ["music", "video"],
       "scenario": "music"
     },
@@ -15236,6 +16524,81 @@
     },
     "#secondary-preview": {
       "id": "secondary-preview",
+      "count": 1,
+      "sides": ["music", "video"],
+      "scenario": "music"
+    },
+    "#extra-library-classical-up": {
+      "id": "extra-library-classical-up",
+      "count": 1,
+      "sides": ["music", "video"],
+      "scenario": "music"
+    },
+    "#extra-library-classical-down": {
+      "id": "extra-library-classical-down",
+      "count": 1,
+      "sides": ["music", "video"],
+      "scenario": "music"
+    },
+    "#extra-library-classical-remove": {
+      "id": "extra-library-classical-remove",
+      "count": 1,
+      "sides": ["music", "video"],
+      "scenario": "music"
+    },
+    "#extra-libraries \"More about this setting\"": {
+      "label": "More about this setting",
+      "anchor": "extra-libraries",
+      "count": 4,
+      "sides": ["music", "video"],
+      "scenario": "music"
+    },
+    "#extra-libraries \"Unlock\"": {
+      "label": "Unlock",
+      "anchor": "extra-libraries",
+      "count": 1,
+      "sides": ["music", "video"],
+      "scenario": "music"
+    },
+    "#extra-library-classical-preview": {
+      "id": "extra-library-classical-preview",
+      "count": 1,
+      "sides": ["music", "video"],
+      "scenario": "music"
+    },
+    "#extra-libraries-add \"More about this setting\"": {
+      "label": "More about this setting",
+      "anchor": "extra-libraries-add",
+      "count": 1,
+      "sides": ["music", "video"],
+      "scenario": "music"
+    },
+    "#extra-library-add-classical": {
+      "id": "extra-library-add-classical",
+      "count": 1,
+      "sides": ["music", "video"],
+      "scenario": "music"
+    },
+    "#extra-library-add-karaoke": {
+      "id": "extra-library-add-karaoke",
+      "count": 1,
+      "sides": ["music", "video"],
+      "scenario": "music"
+    },
+    "#extra-library-add-underground": {
+      "id": "extra-library-add-underground",
+      "count": 1,
+      "sides": ["music", "video"],
+      "scenario": "music"
+    },
+    "#extra-library-add-holiday": {
+      "id": "extra-library-add-holiday",
+      "count": 1,
+      "sides": ["music", "video"],
+      "scenario": "music"
+    },
+    "#extra-library-add-library": {
+      "id": "extra-library-add-library",
       "count": 1,
       "sides": ["music", "video"],
       "scenario": "music"
@@ -15320,7 +16683,7 @@
     "#folders-video-panel \"More about this setting\"": {
       "label": "More about this setting",
       "anchor": "folders-video-panel",
-      "count": 5,
+      "count": 6,
       "sides": ["music", "video"],
       "scenario": "music"
     },
@@ -15437,7 +16800,21 @@
     "#folders-video-panel \"Add folder\"": {
       "label": "Add folder",
       "anchor": "folders-video-panel",
-      "count": 3,
+      "count": 4,
+      "sides": ["music", "video"],
+      "scenario": "music"
+    },
+    "#video-stream-paths \"Remove /mnt/streams\"": {
+      "label": "Remove /mnt/streams",
+      "anchor": "video-stream-paths",
+      "count": 1,
+      "sides": ["music", "video"],
+      "scenario": "music"
+    },
+    "#folders-video-panel \"Read them again\"": {
+      "label": "Read them again",
+      "anchor": "folders-video-panel",
+      "count": 1,
       "sides": ["music", "video"],
       "scenario": "music"
     },
@@ -15470,6 +16847,13 @@
     },
     "#stg-library-naming-kind \"Video\"": {
       "label": "Video",
+      "anchor": "stg-library-naming-kind",
+      "count": 1,
+      "sides": ["music", "video"],
+      "scenario": "music"
+    },
+    "#stg-library-naming-kind \"Games\"": {
+      "label": "Games",
       "anchor": "stg-library-naming-kind",
       "count": 1,
       "sides": ["music", "video"],
@@ -15551,6 +16935,13 @@
       "sides": ["music", "video"],
       "scenario": "music"
     },
+    "#disc-label \"None\"": {
+      "label": "None",
+      "anchor": "disc-label",
+      "count": 1,
+      "sides": ["music", "video"],
+      "scenario": "music"
+    },
     "#collab-artist-mode \"First listed artist\"": {
       "label": "First listed artist",
       "anchor": "collab-artist-mode",
@@ -15620,10 +17011,17 @@
       "sides": ["music", "video"],
       "scenario": "music"
     },
+    "#stg-library-tags-kind \"Games\"": {
+      "label": "Games",
+      "anchor": "stg-library-tags-kind",
+      "count": 1,
+      "sides": ["music", "video"],
+      "scenario": "music"
+    },
     "#post-processing-options \"More about this setting\"": {
       "label": "More about this setting",
       "anchor": "post-processing-options",
-      "count": 11,
+      "count": 14,
       "sides": ["music", "video"],
       "scenario": "music"
     },
@@ -15679,6 +17077,104 @@
     "#art-source-list \"More for Spotify\"": {
       "label": "More for Spotify",
       "anchor": "art-source-list",
+      "count": 1,
+      "sides": ["music", "video"],
+      "scenario": "music"
+    },
+    "#lyrics-source-list \"Reorder LRCLIB, 1 of 7\"": {
+      "label": "Reorder LRCLIB, 1 of 7",
+      "anchor": "lyrics-source-list",
+      "count": 1,
+      "sides": ["music", "video"],
+      "scenario": "music"
+    },
+    "#lyrics-source-list \"More for LRCLIB\"": {
+      "label": "More for LRCLIB",
+      "anchor": "lyrics-source-list",
+      "count": 1,
+      "sides": ["music", "video"],
+      "scenario": "music"
+    },
+    "#lyrics-source-list \"Reorder Paxsenix (Apple Music / QQ), 2 of 7\"": {
+      "label": "Reorder Paxsenix (Apple Music / QQ), 2 of 7",
+      "anchor": "lyrics-source-list",
+      "count": 1,
+      "sides": ["music", "video"],
+      "scenario": "music"
+    },
+    "#lyrics-source-list \"More for Paxsenix (Apple Music / QQ)\"": {
+      "label": "More for Paxsenix (Apple Music / QQ)",
+      "anchor": "lyrics-source-list",
+      "count": 1,
+      "sides": ["music", "video"],
+      "scenario": "music"
+    },
+    "#lyrics-source-list \"Reorder LyricsPlus, 3 of 7\"": {
+      "label": "Reorder LyricsPlus, 3 of 7",
+      "anchor": "lyrics-source-list",
+      "count": 1,
+      "sides": ["music", "video"],
+      "scenario": "music"
+    },
+    "#lyrics-source-list \"More for LyricsPlus\"": {
+      "label": "More for LyricsPlus",
+      "anchor": "lyrics-source-list",
+      "count": 1,
+      "sides": ["music", "video"],
+      "scenario": "music"
+    },
+    "#lyrics-source-list \"Reorder BetterLyrics, 4 of 7\"": {
+      "label": "Reorder BetterLyrics, 4 of 7",
+      "anchor": "lyrics-source-list",
+      "count": 1,
+      "sides": ["music", "video"],
+      "scenario": "music"
+    },
+    "#lyrics-source-list \"More for BetterLyrics\"": {
+      "label": "More for BetterLyrics",
+      "anchor": "lyrics-source-list",
+      "count": 1,
+      "sides": ["music", "video"],
+      "scenario": "music"
+    },
+    "#lyrics-source-list \"Reorder lrc.red, 5 of 7\"": {
+      "label": "Reorder lrc.red, 5 of 7",
+      "anchor": "lyrics-source-list",
+      "count": 1,
+      "sides": ["music", "video"],
+      "scenario": "music"
+    },
+    "#lyrics-source-list \"More for lrc.red\"": {
+      "label": "More for lrc.red",
+      "anchor": "lyrics-source-list",
+      "count": 1,
+      "sides": ["music", "video"],
+      "scenario": "music"
+    },
+    "#lyrics-source-list \"Reorder NetEase Cloud Music, 6 of 7\"": {
+      "label": "Reorder NetEase Cloud Music, 6 of 7",
+      "anchor": "lyrics-source-list",
+      "count": 1,
+      "sides": ["music", "video"],
+      "scenario": "music"
+    },
+    "#lyrics-source-list \"More for NetEase Cloud Music\"": {
+      "label": "More for NetEase Cloud Music",
+      "anchor": "lyrics-source-list",
+      "count": 1,
+      "sides": ["music", "video"],
+      "scenario": "music"
+    },
+    "#lyrics-source-list \"Reorder Musixmatch, 7 of 7\"": {
+      "label": "Reorder Musixmatch, 7 of 7",
+      "anchor": "lyrics-source-list",
+      "count": 1,
+      "sides": ["music", "video"],
+      "scenario": "music"
+    },
+    "#lyrics-source-list \"More for Musixmatch\"": {
+      "label": "More for Musixmatch",
+      "anchor": "lyrics-source-list",
       "count": 1,
       "sides": ["music", "video"],
       "scenario": "music"
@@ -15756,7 +17252,7 @@
     "#stg-library-tags-music \"More about this setting\"": {
       "label": "More about this setting",
       "anchor": "stg-library-tags-music",
-      "count": 5,
+      "count": 7,
       "sides": ["music", "video"],
       "scenario": "music"
     },
@@ -15791,6 +17287,27 @@
     "#genre-whitelist-chips \"Remove shoegaze\"": {
       "label": "Remove shoegaze",
       "anchor": "genre-whitelist-chips",
+      "count": 1,
+      "sides": ["music", "video"],
+      "scenario": "music"
+    },
+    "#stg-library-tags-music \"Preview Make it perfect\"": {
+      "label": "Preview Make it perfect",
+      "anchor": "stg-library-tags-music",
+      "count": 1,
+      "sides": ["music", "video"],
+      "scenario": "music"
+    },
+    "#stg-library-tags-music \"Refresh\"": {
+      "label": "Refresh",
+      "anchor": "stg-library-tags-music",
+      "count": 1,
+      "sides": ["music", "video"],
+      "scenario": "music"
+    },
+    "#stg-library-tags-music \"Re-apply Managed library preset\"": {
+      "label": "Re-apply Managed library preset",
+      "anchor": "stg-library-tags-music",
       "count": 1,
       "sides": ["music", "video"],
       "scenario": "music"
@@ -15832,6 +17349,13 @@
     },
     "#stg-library-import-kind \"Video\"": {
       "label": "Video",
+      "anchor": "stg-library-import-kind",
+      "count": 1,
+      "sides": ["music", "video"],
+      "scenario": "music"
+    },
+    "#stg-library-import-kind \"Games\"": {
+      "label": "Games",
       "anchor": "stg-library-import-kind",
       "count": 1,
       "sides": ["music", "video"],
@@ -15882,7 +17406,13 @@
     "#stg-library-import-video \"More about this setting\"": {
       "label": "More about this setting",
       "anchor": "stg-library-import-video",
-      "count": 4,
+      "count": 5,
+      "sides": ["music", "video"],
+      "scenario": "music"
+    },
+    "#vo-hardlinks-check": {
+      "id": "vo-hardlinks-check",
+      "count": 1,
       "sides": ["music", "video"],
       "scenario": "music"
     },
@@ -16259,6 +17789,13 @@
       "sides": ["music", "video"],
       "scenario": "music"
     },
+    "#stg-view-appearance-all \"common.action.download en.json\"": {
+      "label": "common.action.download en.json",
+      "anchor": "stg-view-appearance-all",
+      "count": 1,
+      "sides": ["music", "video"],
+      "scenario": "music"
+    },
     "#stg-view-appearance-all \"Save\"": {
       "label": "Save",
       "anchor": "stg-view-appearance-all",
@@ -16318,7 +17855,7 @@
     "#stg-view-advanced-security \"More about this setting\"": {
       "label": "More about this setting",
       "anchor": "stg-view-advanced-security",
-      "count": 9,
+      "count": 10,
       "sides": ["music", "video"],
       "scenario": "music"
     },
@@ -16428,7 +17965,7 @@
     "#stg-view-advanced-api \"More about this setting\"": {
       "label": "More about this setting",
       "anchor": "stg-view-advanced-api",
-      "count": 6,
+      "count": 10,
       "sides": ["music", "video"],
       "scenario": "music"
     },
@@ -16455,6 +17992,12 @@
     },
     "#seerr-compat-test-btn": {
       "id": "seerr-compat-test-btn",
+      "count": 1,
+      "sides": ["music", "video"],
+      "scenario": "music"
+    },
+    "#rmab-test-btn": {
+      "id": "rmab-test-btn",
       "count": 1,
       "sides": ["music", "video"],
       "scenario": "music"

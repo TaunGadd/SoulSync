@@ -284,6 +284,35 @@ def _provider_ids(row: Mapping[str, Any]) -> Dict[str, str]:
     return ids
 
 
+def wanted_missing_counts(conn, artist_ids: List[int], *, profile_id: int = 1) -> Dict[int, int]:
+    """{artist_id: songs still wanted with no file here}, for one page of
+    artists. from the artists down (albums, tracks, then the wanted row by its
+    key), so a big library only pays for the page"""
+    ids = sorted({int(a) for a in artist_ids or ()})
+    if not ids:
+        return {}
+    try:
+        # CROSS JOIN pins the order: left to itself sqlite started from every
+        # wanted row of the profile (360k on a big library, 4s a page)
+        rows = conn.execute(
+            """SELECT al.primary_artist_id, COUNT(DISTINCT t.id)
+                 FROM json_each(?2) page
+                 CROSS JOIN lib2_albums al ON al.primary_artist_id = page.value
+                 CROSS JOIN lib2_tracks t ON t.album_id = al.id
+                 CROSS JOIN lib2_wanted_tracks w
+                         ON w.profile_id = ?1 AND w.track_id = t.id AND w.wanted = 1
+                WHERE NOT EXISTS (
+                      SELECT 1 FROM lib2_track_files f
+                       WHERE f.track_id = t.id
+                         AND COALESCE(f.file_state, 'active') NOT IN ('missing_confirmed', 'deleted'))
+                GROUP BY al.primary_artist_id""",
+            (int(profile_id), json.dumps(ids))).fetchall()
+    except Exception as exc:  # noqa: BLE001 - no projection yet: nothing is counted as wanted
+        logger.debug("wanted missing counts unavailable: %s", exc)
+        return {}
+    return {int(a): int(n) for a, n in rows}
+
+
 def list_artists(conn, *, search: str = "", sort: str = "name", monitored: str = "all",
                  page: int = 1, limit: int = 75, include_size: bool = True,
                  letter: str = "all", watchlist_filter: str = "all",
@@ -321,6 +350,7 @@ def list_artists(conn, *, search: str = "", sort: str = "name", monitored: str =
         upgradable = upgradable_track_counts(
             conn, "a.id IN (SELECT value FROM json_each(:page_artist_ids))",
             {"page_artist_ids": json.dumps(page_ids)})
+    wanted_missing = wanted_missing_counts(conn, [int(row["id"]) for row in rows], profile_id=profile_id)
     artists = []
     for r in rows:
         effective, overrides = projected[int(r["id"])]
@@ -347,6 +377,10 @@ def list_artists(conn, *, search: str = "", sort: str = "name", monitored: str =
             "track_count": track_count,
             "tracks_present": present,
             "tracks_missing": max(0, track_count - present),
+            # the songs you still want and don't have: what the card shows. a
+            # song you un-hearted (deleted on purpose, a bonus track you never
+            # wanted) isn't a gap to fill
+            "tracks_wanted_missing": wanted_missing.get(int(r["id"]), 0),
             # #2106: releases of unknown size, and what that makes the artist
             "unverified_albums": r["unverified_albums"] or 0,
             "completion": completion_state(track_count, present, r["unverified_albums"] or 0),
@@ -788,11 +822,32 @@ def _unfiltered_song_count(conn, base: str, params: Dict[str, Any]) -> int:
     return total
 
 
+def _song_catalogue_membership(conn) -> str:
+    """Tracks searchable in the library: every track on a library release
+    (``_album_membership``: owned, monitored, or carrying a wanted track), plus
+    any individually monitored track visible in this scope."""
+    album_mem = _album_membership(conn)
+    track_mon = monitored_sql("track", "t")
+    visible = scope_visibility_sql("track", "t")
+    extra = f"({track_mon} = 1 AND {visible})" if visible else f"{track_mon} = 1"
+    return f"(({album_mem}) OR {extra})"
+
+
 def list_songs(conn, *, search: str = "", letter: str = "all", sort: str = "title",
                dupes: bool = False, quality: str = "", page: int = 1, limit: int = 75,
-               profile_id: int = 1) -> Dict[str, Any]:
+               profile_id: int = 1, owned_only: bool = False,
+               catalogue: bool = False) -> Dict[str, Any]:
     """The library's songs (upstream #1906): every catalogue track with a live
     file in the caller's library, searchable by title and artist.
+
+    ``catalogue`` (the library page's own lists only) widens a search to
+    wishlisted/monitored tracks and enriched tracks on releases already in the
+    library, ranked behind owned matches within the same match tier. Off by
+    default: the player, the apps and every other caller play what they get,
+    and an unowned row has no file. Also off for a file-only filter
+    (``dupes``, ``quality``), ``owned_only``, and a search the search index
+    can't answer, so the wider membership check only ever runs on the index's
+    hits, never over the whole catalogue.
 
     A search orders by match (exact title, title prefix, title, then artist)
     whatever the sort. ``dupes`` keeps songs with more than one copy;
@@ -800,7 +855,10 @@ def list_songs(conn, *, search: str = "", letter: str = "all", sort: str = "titl
     Wanted "Cutoff Unmet" verdict, this fork's "could be better")."""
     page = max(1, int(page))
     limit = max(1, min(int(limit), 500))
-    where = [f"EXISTS (SELECT 1 {_song_files_sql('t')})"]
+    q = str(search or "").strip()
+    include_unowned = bool(q) and catalogue and not dupes and not quality and not owned_only
+    # the membership is settled once the search knows it has index hits
+    where = [""]
     params: Dict[str, Any] = {}
     if letter and letter != "all":
         from database.music_database import _library_stripped_sql
@@ -825,7 +883,6 @@ def list_songs(conn, *, search: str = "", letter: str = "all", sort: str = "titl
             for row in _cutoff_unmet_cached(conn, search="", profile_id=profile_id)}))
         where.append("t.id IN (SELECT value FROM json_each(:unmet))")
     order = _SONG_SORTS.get(sort, _SONG_SORTS["title"]).replace("{title}", _alpha_key("t.title"))
-    q = str(search or "").strip()
     if q:
         # both sides folded the way upstream's *_norm columns are, so "sand"
         # finds "Sánd" and "SÁND" finds "Sand"
@@ -841,6 +898,7 @@ def list_songs(conn, *, search: str = "", letter: str = "all", sort: str = "titl
         # serve exactly), and the folded scan below runs as before
         from .song_search import matching_ids
         hits = matching_ids(conn, fq)
+        include_unowned = include_unowned and hits is not None
         if hits is not None:
             params["hits"] = json.dumps(hits)
             where.append("t.id IN (SELECT value FROM json_each(:hits))")
@@ -864,10 +922,13 @@ def list_songs(conn, *, search: str = "", letter: str = "all", sort: str = "titl
                              f" OR {_fold_sql('ar.name')} LIKE :like ESCAPE '\\')")
         # the hits carry their folded title (``ft``), read by the ranking
         # below instead of folding every hit again per ORDER BY term
-        order = ("CASE WHEN t.ft = :q THEN 0 WHEN t.ft LIKE :prefix ESCAPE '\\' THEN 1"
-                 " WHEN t.ft LIKE :like ESCAPE '\\' THEN 2 ELSE 3 END,"
-                 " (CASE WHEN t.ft LIKE :like ESCAPE '\\' THEN t.ak END) COLLATE NOCASE,"
-                 " t.album_id, t.disc_number, t.track_number, t.id")
+        owned_tie = " t.owned DESC," if include_unowned else ""
+        order = (f"CASE WHEN t.ft = :q THEN 0 WHEN t.ft LIKE :prefix ESCAPE '\\' THEN 1"
+                 f" WHEN t.ft LIKE :like ESCAPE '\\' THEN 2 ELSE 3 END,{owned_tie}"
+                 f" (CASE WHEN t.ft LIKE :like ESCAPE '\\' THEN t.ak END) COLLATE NOCASE,"
+                 f" t.album_id, t.disc_number, t.track_number, t.id")
+    where[0] = (_song_catalogue_membership(conn) if include_unowned
+                else f"EXISTS (SELECT 1 {_song_files_sql('t')})")
     base = f"{_SONG_FROM} WHERE {' AND '.join(where)}"
     filtered = bool(q) or (letter not in ("", "all")) or dupes or bool(quality)
     if filtered:
@@ -875,8 +936,10 @@ def list_songs(conn, *, search: str = "", letter: str = "all", sort: str = "titl
             f"SELECT COUNT(*) FROM (SELECT 1 {base} LIMIT {SONGS_COUNT_CAP + 1})", params).fetchone()[0]
     else:
         total = _unfiltered_song_count(conn, base, params)
+    owned_col = (f", CASE WHEN EXISTS (SELECT 1 {_song_files_sql('t')}) THEN 1 ELSE 0 END AS owned"
+                 if include_unowned else "")
     page_sql = (f"WITH hits AS MATERIALIZED (SELECT t.id, t.album_id, t.disc_number, t.track_number,"
-                f" {_fold_sql('t.title')} AS ft, {_alpha_key('t.title')} AS ak {base})"
+                f" {_fold_sql('t.title')} AS ft, {_alpha_key('t.title')} AS ak{owned_col} {base})"
                 f" SELECT t.id FROM hits t" if q else f"SELECT t.id {base}")
     indexed = (not q and sort in _INDEXED_SONG_SORTS and total
                and song_sort_indexes_ready(conn))
@@ -907,19 +970,26 @@ def list_songs(conn, *, search: str = "", letter: str = "all", sort: str = "titl
 
 
 def shuffle_song_ids(conn, *, count: int = 150, rounds: int = 8,
-                     rng: Optional[Any] = None) -> List[int]:
+                     rng: Optional[Any] = None, seed: str = "") -> List[int]:
     """songs from all over the caller's library in a random order, for
     "shuffle my library" (the app's home screen widget). ORDER BY RANDOM()
     would sort the whole catalogue; this draws random ids under the largest
     one and keeps those with a live file here: primary-key lookups, so a
     300k-track library answers in milliseconds. a sparse id space just
-    takes a few more draws; a tiny library falls back to all of it."""
+    takes a few more draws; a tiny library falls back to all of it.
+
+    ``seed`` draws the same songs in the same order each time (the guide's
+    music channel, a new seed a day). songs added or removed meanwhile change
+    only themselves: the range drawn from is rounded up, so a new largest id
+    doesn't move every draw."""
     import random as _random
-    rng = rng or _random.SystemRandom()
+    rng = _random.Random(seed) if seed else rng or _random.SystemRandom()
     count = max(1, min(int(count), 500))
     top = conn.execute("SELECT MAX(id) FROM lib2_tracks").fetchone()[0]
     if not top:
         return []
+    if seed:
+        top = 1 << int(top).bit_length()
     owned = f"EXISTS (SELECT 1 {_song_files_sql('t')})"
     picked: List[int] = []
     seen: set = set()
@@ -927,16 +997,17 @@ def shuffle_song_ids(conn, *, count: int = 150, rounds: int = 8,
         want = count - len(picked)
         if want <= 0:
             break
-        draw = {rng.randint(1, int(top)) for _ in range(min(4 * want + 50, 5000))} - seen
+        drawn = [rng.randint(1, int(top)) for _ in range(min(4 * want + 50, 5000))]
+        draw = set(drawn) - seen
         seen |= draw
         if not draw:
             continue
         rows = conn.execute(
             f"SELECT t.id FROM lib2_tracks t WHERE t.id IN (SELECT value FROM json_each(:ids)) AND {owned}",
             {"ids": json.dumps(sorted(draw))}).fetchall()
-        got = [int(r[0]) for r in rows]
-        rng.shuffle(got)
-        picked.extend(got[:want])
+        have = {int(r[0]) for r in rows}
+        # in the order drawn, which is random already
+        picked.extend([i for i in dict.fromkeys(drawn) if i in have][:want])
     if len(picked) < count and len(seen) >= int(top):
         return picked
     if not picked:
@@ -1032,17 +1103,21 @@ def song_rows(conn, track_ids: List[int], *, per_file: bool = False) -> List[Dic
     comparison), its id ``<track>:<file>``; otherwise the track's best file."""
     if not track_ids:
         return []
-    from .sql_util import scoped_primary_file_join
+    from .sql_util import intent_profile_id, scoped_primary_file_join
     files_join = (f"JOIN lib2_track_files f ON f.id IN (SELECT owned_f.id {_song_files_sql('t')})"
                   if per_file else f"LEFT JOIN lib2_track_files f ON {scoped_primary_file_join('t', 'f')}")
+    track_monitored = monitored_sql("track", "t")
     rows = conn.execute(
         f"""SELECT t.id, t.title, t.track_number, t.disc_number, t.duration, t.play_count,
                    t.track_artist, t.album_id, al.title AS album_title, al.image_url, al.year,
                    COALESCE(ar.canonical_artist_id, ar.id) AS artist_id, ar.name AS artist_name,
                    f.id AS file_id, f.path, f.bitrate, f.sample_rate, f.bit_depth, f.size,
                    (SELECT json_group_array(owned_f.id) {_song_files_sql('t')}) AS file_ids,
-                   {_song_copies_sql()} AS copies
+                   {_song_copies_sql()} AS copies,
+                   COALESCE(w.wanted, {track_monitored}) AS is_wanted
               {_SONG_FROM} {files_join}
+              LEFT JOIN lib2_wanted_tracks w
+                     ON w.track_id = t.id AND w.profile_id = {intent_profile_id()}
              WHERE t.id IN (SELECT value FROM json_each(:ids))""",
         {"ids": json.dumps([int(i) for i in track_ids])}).fetchall()
     order = {int(tid): n for n, tid in enumerate(track_ids)}
@@ -1068,7 +1143,8 @@ def song_rows(conn, track_ids: List[int], *, per_file: bool = False) -> List[Dic
             "sample_rate": r["sample_rate"], "bit_depth": r["bit_depth"],
             "format": ext if 1 < len(ext) <= 5 else "", "file_path": path,
             "play_count": r["play_count"] or 0, "file_size": r["size"],
-            "copies": max(1, int(r["copies"] or 0)),
+            "copies": max(1, int(r["copies"] or 0)) if path else 0,
+            "wishlisted": bool(not path and r["is_wanted"]),
         })
     return songs
 
@@ -2004,7 +2080,12 @@ def _serialize_track(
                         "replaygain_album_peak",
                     )
                 )
-                has_lyrics = bool(tags_data.get("lyrics") or tags_data.get("unsyncedlyrics"))
+                has_lyrics = bool(
+                    tags_data.get("lyrics")
+                    or tags_data.get("unsyncedlyrics")
+                    or tags_data.get("synced_lyrics")
+                    or tags_data.get("syncedlyrics")
+                )
             except (AttributeError, TypeError, ValueError):
                 has_rg = False
                 has_lyrics = False

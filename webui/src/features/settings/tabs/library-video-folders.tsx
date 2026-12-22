@@ -23,6 +23,7 @@ import {
   Btn,
   Card,
   FieldLine,
+  Note,
   NumberField,
   PathField,
   Pre,
@@ -150,6 +151,134 @@ function ExtraPaths({ kind }: { kind: 'movies' | 'tv' | 'home' }) {
   );
 }
 
+// ── stream folders (#2565) ──
+
+const STREAM_URL = '/api/video/stream-folders';
+
+interface StreamReport {
+  paths?: string[];
+  counts?: Record<string, number>;
+  problems?: Array<{ path: string; state: string; error?: string | null; title?: string | null }>;
+}
+
+/** what the last read found, in words */
+export function streamSummary(counts: Record<string, number> | undefined): string {
+  const c = counts || {};
+  const ok = c.ok || 0;
+  const bad = Object.entries(c)
+    .filter(([k]) => k !== 'ok')
+    .reduce((n, [, v]) => n + (v || 0), 0);
+  if (!ok && !bad) return 'Nothing found yet.';
+  const parts = [`${ok} ${ok === 1 ? 'title plays' : 'titles play'} from a stream`];
+  if (bad) parts.push(`${bad} can't play yet`);
+  return `${parts.join(', ')}.`;
+}
+
+/** .strm files and links to a streaming mount, read never written */
+function StreamFolders() {
+  // loaded with the rest of the page, the first time it's shown
+  const { loads } = useVideoDownloads();
+  const [rows, setRows] = useState<string[]>([]);
+  const [report, setReport] = useState<StreamReport | null>(null);
+  const [busy, setBusy] = useState(false);
+  const rowsRef = useRef<string[]>([]);
+  rowsRef.current = rows;
+
+  useEffect(() => {
+    if (!loads) return;
+    let live = true;
+    void (async () => {
+      try {
+        const r = await fetch(STREAM_URL, { headers: { Accept: 'application/json' } });
+        const d = r.ok ? ((await r.json()) as StreamReport) : null;
+        if (!live || !d) return;
+        setRows(d.paths || []);
+        setReport(d);
+      } catch {
+        // the card stays empty, the rest of the page works
+      }
+    })();
+    return () => {
+      live = false;
+    };
+  }, [loads]);
+
+  async function save(next: string[]) {
+    setBusy(true);
+    try {
+      const r = await fetch(STREAM_URL, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+        body: JSON.stringify({ paths: next }),
+      });
+      const d = (await r.json()) as StreamReport & { error?: string };
+      if (!r.ok) throw new Error(d.error || 'Could not save the stream folders');
+      setRows(d.paths || []);
+      setReport(d);
+    } catch (err) {
+      shell().showToast?.(err instanceof Error ? err.message : String(err), 'error');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function rescan() {
+    setBusy(true);
+    try {
+      const r = await fetch(`${STREAM_URL}/scan`, { method: 'POST' });
+      const d = (await r.json()) as StreamReport & { error?: string };
+      if (!r.ok) throw new Error(d.error || 'The scan failed');
+      setReport(d);
+    } catch (err) {
+      shell().showToast?.(err instanceof Error ? err.message : String(err), 'error');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const commitAll = useCommit<HTMLDivElement>(() => void save(rowsRef.current));
+  const problems = report?.problems || [];
+  return (
+    <>
+      <FolderRows
+        id="video-stream-paths"
+        listAttrs={{ 'data-video-stream-paths': '' }}
+        listRef={commitAll}
+        rows={rows}
+        onRows={setRows}
+        onRemove={(next) => void save(next)}
+        onAdd={setRows}
+        placeholder="/mnt/streams"
+        itemLabel="Stream folder"
+        check={checkAttrs('video', 'Stream folder', 'existing')}
+        addAttrs={{ 'data-video-add-path': 'stream' }}
+      />
+      <div className={s.cardPad}>
+        <p className={s.cardFoot} data-stream-summary="">
+          {streamSummary(report?.counts)}
+        </p>
+        {problems.length ? (
+          <ul className={s.cardFoot} aria-label="Streams that can't play">
+            {problems.slice(0, 20).map((p) => (
+              <li key={p.path} title={p.path}>
+                {p.title || p.path.split(/[\\/]/).pop()}: {p.error || p.state}
+              </li>
+            ))}
+          </ul>
+        ) : null}
+        <button
+          type="button"
+          className="test-button"
+          disabled={busy || !rows.length}
+          onClick={() => void rescan()}
+        >
+          {busy ? 'Reading…' : 'Read them again'}
+        </button>
+      </div>
+    </>
+  );
+}
+
 // ── more libraries (#2029) ──
 
 const LIBS_URL = '/api/video/libraries/folders';
@@ -159,6 +288,7 @@ const LIB_SOURCES: Array<[string, string]> = [
   ['usenet', 'Usenet'],
   ['torrent', 'Torrent'],
   ['extto', 'EXT.to'],
+  ['friend', 'Friend servers'],
 ];
 
 interface Library {
@@ -957,6 +1087,25 @@ export function drivePrefix(server: string, local: string) {
   };
 }
 
+/** drive checks two at a time. each one reads 40 files off the drive and can
+ *  take seconds on a nas; fired all at once they held every connection the
+ *  browser keeps to the server, and anything else clicked meanwhile (add a
+ *  device) waited behind them */
+const CHECKS_AT_ONCE = 2;
+let checksRunning = 0;
+const checkQueue: Array<() => void> = [];
+export async function queuedCheck<T>(run: () => Promise<T>): Promise<T> {
+  if (checksRunning >= CHECKS_AT_ONCE)
+    await new Promise<void>((resolve) => checkQueue.push(resolve));
+  checksRunning++;
+  try {
+    return await run();
+  } finally {
+    checksRunning--;
+    checkQueue.shift()?.();
+  }
+}
+
 function DriveMap({ loads }: { loads: number }) {
   const [drives, setDrives] = useState<Drive[] | null>(null);
   const [local, setLocal] = useState<Record<string, string>>({});
@@ -990,12 +1139,16 @@ function DriveMap({ loads }: { loads: number }) {
     }
     setStatus((st) => ({ ...st, [server]: { text: 'Checking…', tone: 'busy' } }));
     try {
-      const r = await fetch(`${DRIVES_URL}/check`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ server, local: value }),
+      const res = await queuedCheck(async () => {
+        if ((localNow.current[server] || '').trim() !== value) return null; // typed on while queued
+        const r = await fetch(`${DRIVES_URL}/check`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ server, local: value }),
+        });
+        return (await r.json()) as { ok?: boolean; message?: string };
       });
-      const res = (await r.json()) as { ok?: boolean; message?: string };
+      if (!res) return;
       if ((localNow.current[server] || '').trim() !== value) return; // typed on meanwhile
       setStatus((st) => ({
         ...st,
@@ -1268,9 +1421,13 @@ function ImportFolder() {
   const { loads } = useVideoDownloads();
   const [path, setPath] = useState('');
   const [auto, setAuto] = useState(false);
+  // torrents added to the client by hand, in soulsync's categories (#2570)
+  const [adopt, setAdopt] = useState(false);
+  const [adoptLeft, setAdoptLeft] = useState<{ name: string; why: string }[]>([]);
   const [locked, setLocked] = useState(true);
   const pathEl = useRef<HTMLInputElement | null>(null);
   const autoEl = useRef<HTMLInputElement | null>(null);
+  const adoptEl = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
     if (!loads) return;
@@ -1278,10 +1435,19 @@ function ImportFolder() {
     void (async () => {
       try {
         const r = await fetch(IMPORT_FOLDER_URL, { headers: { Accept: 'application/json' } });
-        const d = r.ok ? ((await r.json()) as { path?: string; auto?: boolean } | null) : null;
+        const d = r.ok
+          ? ((await r.json()) as {
+              path?: string;
+              auto?: boolean;
+              adopt?: boolean;
+              adopt_left?: { name: string; why: string }[];
+            } | null)
+          : null;
         if (!live || !d) return;
         setPath(d.path || '');
         setAuto(!!d.auto);
+        setAdopt(!!d.adopt);
+        setAdoptLeft(d.adopt_left || []);
         shell().SoulSyncFolderCheck?.refresh('video');
       } catch {
         // as before: a failed load leaves the fields as they are
@@ -1300,6 +1466,7 @@ function ImportFolder() {
         body: JSON.stringify({
           path: pathEl.current ? pathEl.current.value : '',
           auto: !!autoEl.current?.checked,
+          adopt: !!adoptEl.current?.checked,
         }),
       });
       if (!r.ok) throw new Error('save');
@@ -1310,6 +1477,7 @@ function ImportFolder() {
   }
   const commitPath = useCommit<HTMLInputElement>(() => void save());
   const commitAuto = useCommit<HTMLInputElement>(() => void save());
+  const commitAdopt = useCommit<HTMLInputElement>(() => void save());
 
   return (
     <>
@@ -1356,6 +1524,31 @@ function ImportFolder() {
           onChange={(event) => setAuto(event.target.checked)}
         />
       </Row>
+      <Row
+        label="Pick up torrents added to the client by hand"
+        htmlFor="video-adopt-client"
+        help="A torrent you add yourself in SoulSync's video category (or a library's own) shows on Downloads and is imported like one SoulSync grabbed. Only a sure match is taken, and it keeps seeding."
+      >
+        <Switch
+          id="video-adopt-client"
+          ref={(el: HTMLInputElement | null) => {
+            adoptEl.current = el;
+            commitAdopt(el);
+          }}
+          checked={adopt}
+          onChange={(event) => setAdopt(event.target.checked)}
+        />
+      </Row>
+      {adopt && adoptLeft.length ? (
+        <Note>
+          Left for you to import by hand:{' '}
+          {adoptLeft
+            .slice(0, 5)
+            .map((x) => `${x.name} (${x.why})`)
+            .join(', ')}
+          {adoptLeft.length > 5 ? ` and ${adoptLeft.length - 5} more` : ''}
+        </Note>
+      ) : null}
     </>
   );
 }
@@ -1612,6 +1805,16 @@ export function VideoFolders({ docker }: { docker: boolean | null }) {
         </Row>
         <Row stack label="TV folders">
           <ExtraPaths kind="tv" />
+        </Row>
+      </Card>
+
+      <SectionLabel
+        title="Stream folders"
+        hint="Folders of .strm files and links to a streaming mount, beside your library. A title with one shows Stream, and plays from it when its file can't be reached. SoulSync only reads these folders."
+      />
+      <Card>
+        <Row stack label="Folders">
+          <StreamFolders />
         </Row>
       </Card>
 

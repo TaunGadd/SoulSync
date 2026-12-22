@@ -268,8 +268,23 @@ def names_other_title(parsed, want_title, want_year=None) -> bool:
     return not titles_match((parsed or {}).get("title"), want_title, want_year)
 
 
+def _daily_short_name_ok(parsed, scope, want_title, want_date) -> bool:
+    """A daily show's release under the host's short name (#2797):
+    'Seth.Meyers.2026.12.15' for Late Night with Seth Meyers. Taken only for
+    an episode wanted by air date, with that exact date in the release, and
+    the whole short name as the release's title: a different show sharing a
+    first name, or another day's episode, is still the wrong one."""
+    if scope != "episode" or not want_date or not want_title:
+        return False
+    if (parsed or {}).get("air_date") != want_date:
+        return False
+    from core.video.release_parse import daily_short_names, titles_match
+    shorts = daily_short_names(want_title)
+    return bool(shorts) and titles_match((parsed or {}).get("title"), shorts)
+
+
 def _scope_ok(parsed, scope, want_season, want_episode, want_year=None, want_title=None,
-              want_date=None, want_absolute=None, want_alt=None):
+              want_date=None, want_absolute=None, want_alt=None, only_season=None):
     from core.video.release_parse import title_region_year
     """Validate a hit actually matches what was searched (Sonarr/Radarr-style): the
     TITLE must match the wanted film/show (not just be a substring — 'The Cloverfield
@@ -279,7 +294,8 @@ def _scope_ok(parsed, scope, want_season, want_episode, want_year=None, want_tit
     production-vs-release slop)."""
     # Title gate first — applies to every scope. Rejects a confident title mismatch;
     # an unknown/unisolable title passes through to the scope/year checks below.
-    if names_other_title(parsed, want_title, want_year):
+    if names_other_title(parsed, want_title, want_year) and not _daily_short_name_ok(
+            parsed, scope, want_title, want_date):
         from core.video.release_parse import extract_title
         return None, "Wrong title (%s — wanted %s)" % (
             extract_title(parsed.get("title")) or "?", _wanted_names(want_title))
@@ -360,7 +376,11 @@ def _scope_ok(parsed, scope, want_season, want_episode, want_year=None, want_tit
             return None, "Wrong year (%s — wanted %s)" % (show_year, _as_year(want_year))
         return None, None
     if scope == "series":
-        if not parsed.get("is_series_pack"):
+        # a show with one season: its whole season IS the whole show
+        # ('Chernobyl.S01.COMPLETE' for Chernobyl)
+        whole_one = (only_season is not None and parsed.get("is_season_pack")
+                     and parsed.get("season") == only_season)
+        if not parsed.get("is_series_pack") and not whole_one:
             return None, "Not a complete-series pack"
         # Same show-identity gate: a year-tagged complete pack for the wrong show.
         show_year = title_region_year(parsed.get("title"))
@@ -373,14 +393,17 @@ def _scope_ok(parsed, scope, want_season, want_episode, want_year=None, want_tit
 def evaluate_release(parsed, profile, *, scope="movie", want_season=None,
                      want_episode=None, size_gb=None, want_year=None, want_title=None,
                      want_date=None, want_absolute=None, seeders=None, want_alt=None,
-                     pack_episode_count=None) -> dict:
+                     pack_episode_count=None, only_season=None) -> dict:
     """Judge a parsed search hit against the quality profile + the search scope.
 
     Returns ``{accepted, score, rejected, tier, quality_label}`` — ``accepted`` False
     means it's filtered out (``rejected`` says why); ``score`` ranks the keepers.
 
     ``seeders`` is the swarm health for TORRENT hits, and ``None`` for anything
-    without the concept (usenet, Soulseek) — those are never gated on it."""
+    without the concept (usenet, Soulseek) — those are never gated on it.
+
+    ``only_season`` is the show's one season when it has just one: a series
+    search then takes that season's pack as the whole show."""
     parsed = parsed if isinstance(parsed, dict) else {}
     profile = profile if isinstance(profile, dict) else {}
     res, source = parsed.get("resolution"), parsed.get("source")
@@ -428,6 +451,10 @@ def evaluate_release(parsed, profile, *, scope="movie", want_season=None,
     # 3b) audio language (dubbed / MULTI). require skips a release that names
     # only other languages; no tag reads as english (see _language_hit)
     lang_hit = _language_hit(parsed, profile)
+    # #2556: the original audio with full subtitles in your language is an
+    # acceptable fallback when the profile says so; it ranks below a match
+    if lang_hit is False and _subtitle_fallback(parsed, profile):
+        lang_hit = "fallback"
     if not rejected and lang_hit is False and profile.get("audio_language_mode") == "require":
         want = "/".join(c.upper() for c in profile.get("audio_languages") or [])
         tagged = parsed.get("languages") or []
@@ -437,7 +464,7 @@ def evaluate_release(parsed, profile, *, scope="movie", want_season=None,
     # 4) scope validation (episode vs season pack vs series pack; movie year match)
     if not rejected:
         _, scope_reason = _scope_ok(parsed, scope, want_season, want_episode, want_year, want_title,
-                                    want_date, want_absolute, want_alt)
+                                    want_date, want_absolute, want_alt, only_season)
         if scope_reason:
             rejected = scope_reason
 
@@ -498,8 +525,15 @@ def evaluate_release(parsed, profile, *, scope="movie", want_season=None,
     want_audio = profile.get("prefer_audio")
     if want_audio in _AUDIO_PREF and parsed.get("audio") in _AUDIO_PREF[want_audio]:
         _add("quality", "Preferred audio (%s)" % str(parsed.get("audio")).upper(), 30)
-    if lang_hit:
-        _add("quality", _language_label(parsed, profile), 150)  # the audio you asked for beats a resolution step
+    if lang_hit is True:
+        # the audio you asked for beats a resolution step; with language first
+        # (#2556) it beats the whole ladder
+        _add("quality", _language_label(parsed, profile), 5000 if profile.get("language_first") else 150)
+    elif lang_hit == "fallback":
+        _add("quality", "Original audio with %s subtitles (fallback)"
+             % _lang_names([profile.get("fallback_subtitle_language") or "en"]), 50)
+    elif lang_hit == "unknown":
+        _add("tiebreak", "Audio language unknown, checked after download", 0)
     if parsed.get("audio") in ("atmos", "truehd", "dts-hd"):
         _add("tiebreak", "Lossless / object audio (%s)" % str(parsed.get("audio")).upper(), 15)
 
@@ -595,12 +629,27 @@ def _language_hit(parsed, profile):
     wanted = set(profile.get("audio_languages") or [])
     if mode not in ("prefer", "require") or not wanted:
         return None
-    if parsed.get("multi"):
-        return True
     tagged = set(parsed.get("languages") or [])
+    if wanted & tagged:
+        return True
+    if parsed.get("multi"):
+        # #2556: a MULTI tag doesn't say which tracks: 'unknown' leaves it to
+        # the check after download
+        return "unknown" if profile.get("multi_audio") == "unknown" else True
     if not tagged:
+        if profile.get("untagged_audio") == "unknown":
+            return "unknown"
         return "en" in wanted
-    return bool(wanted & tagged)
+    return False
+
+
+def _subtitle_fallback(parsed, profile) -> bool:
+    """the release names full subtitles in the profile's fallback language,
+    and the profile takes the original audio with them (#2556)"""
+    if not profile.get("audio_fallback"):
+        return False
+    lang = str(profile.get("fallback_subtitle_language") or "en").lower()
+    return lang in {str(c).lower() for c in parsed.get("subs") or []}
 
 
 def _infer_resolution(scope, size_gb):

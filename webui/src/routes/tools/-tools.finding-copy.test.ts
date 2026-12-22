@@ -308,6 +308,10 @@ describe('describeFinding: the fix line is never a guess', () => {
       'Delete File removes this file. It asks first.',
     );
     expect(describeFinding(corrupt, 'Something Else').fix).toBe('');
+    // dead files ask which (#2505)
+    expect(describeFinding(corrupt, 'Re-download or remove').fix).toBe(
+      'Re-download or remove asks whether to get a fresh copy or take the track out of your library.',
+    );
   });
 
   it('a release pair that is blocked never promises a merge (#2146)', () => {
@@ -375,6 +379,49 @@ describe('describeFinding: a library that could not be reached (#2005)', () => {
     expect(copy.problem).toContain('disconnected drive');
     expect(copy.fix).toBe(
       'If you deleted them yourself, They are gone marks them missing and lists each one under Dead Files.',
+    );
+  });
+});
+
+describe('describeFinding: a dead file whose song is right there (Discord, Dec 17)', () => {
+  const base = {
+    finding_type: 'dead_file',
+    title: 'Missing file: death',
+    description: 'x',
+  };
+
+  it('says where SoulSync looked', () => {
+    const copy = describeFinding(
+      { ...base, details: { title: 'death', looked_at: ['/music/FS3: X/04 - death.mp3'] } },
+      'Re-download or remove',
+    );
+    expect(copy.problem).toBe(
+      'The library lists this track, but its file is gone. SoulSync looked for it at /music/FS3: X/04 - death.mp3.',
+    );
+  });
+
+  it('says where the song is and that using it makes them one', () => {
+    const copy = describeFinding(
+      {
+        ...base,
+        details: {
+          looked_at: ['/music/FS3: X/04 - death.mp3'],
+          live_twin: { kind: 'twin_track', path: '/music/FS3 X/04 death.mp3' },
+        },
+      },
+      'Re-download or remove',
+    );
+    expect(copy.problem).toContain('the song is on disk at /music/FS3 X/04 death.mp3');
+    expect(copy.fix).toContain("Use the file that's there makes the two records one song");
+  });
+
+  it('a spare record of a file the track has is just dropped', () => {
+    const copy = describeFinding(
+      { ...base, details: { live_twin: { kind: 'same_track', path: '/m/a.mp3' } } },
+      'Re-download or remove',
+    );
+    expect(copy.fix).toBe(
+      "Use the file that's there drops the old record; the track keeps the file it has.",
     );
   });
 });

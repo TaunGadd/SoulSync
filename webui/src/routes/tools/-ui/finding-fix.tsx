@@ -18,6 +18,7 @@ import type { FindingPrompts } from './finding-prompts';
 import { findExactArtist, fixFinding, searchLibraryArtists } from '../-tools.api';
 import { findingFilePath, findingRowFixLabel } from '../-tools.core';
 import { ReidentifyModal } from '../../artist-detail/-ui/reidentify-modal';
+import { previewSlotMove } from '../../library/-library-v2.slot-move';
 
 function toast(message: string, type = 'info') {
   window.showToast?.(message, type);
@@ -71,6 +72,43 @@ export async function openSuspectAlbum(finding: RepairFinding): Promise<void> {
     artistName,
     focusAlbumId: albumId ?? undefined,
   });
+}
+
+function plainText(value: unknown): string {
+  return typeof value === 'string' ? value : '';
+}
+
+function list(value: unknown): unknown[] {
+  return Array.isArray(value) ? value : [];
+}
+
+/** the ambiguous genres a finding carries, as raw -> allowed choices */
+export function genrePickChoices(value: unknown): Array<{ raw: string; candidates: string[] }> {
+  const seen = new Set<string>();
+  const out: Array<{ raw: string; candidates: string[] }> = [];
+  for (const item of list(value)) {
+    if (!item || typeof item !== 'object') continue;
+    const rec = item as { raw_genre?: unknown; raw?: unknown; candidates?: unknown };
+    const raw = (plainText(rec.raw_genre) || plainText(rec.raw)).trim();
+    const candidates = list(rec.candidates)
+      .map((c) => plainText(c).trim())
+      .filter(Boolean);
+    if (!raw || !candidates.length || seen.has(raw.toLowerCase())) continue;
+    seen.add(raw.toLowerCase());
+    out.push({ raw, candidates });
+  }
+  return out;
+}
+
+/** the two artists an Artist Merge Review pair names, or [] when it lacks them */
+export function mergePair(details: unknown): Array<{ id: number; name: string }> {
+  const d = (details || {}) as { artist_ids?: unknown; names?: unknown };
+  const ids = list(d.artist_ids).map(Number);
+  const names = list(d.names).map((n) => plainText(n).trim());
+  if (ids.length !== 2 || names.length !== 2 || !ids.every(Boolean) || !names.every(Boolean)) {
+    return [];
+  }
+  return ids.map((id, i) => ({ id, name: names[i] }));
 }
 
 export interface FindingFixOptions {
@@ -147,6 +185,14 @@ export function useFindingFix({
           fixAction = await prompts.promptDeadFile();
           if (!fixAction) return;
         }
+        if (type === 'artist_merge_doubt') {
+          const pair = mergePair(finding.details);
+          // two rows of one spelling have nothing to choose between
+          if (pair.length && pair[0].name !== pair[1].name) {
+            fixAction = await prompts.promptKeepName(pair);
+            if (!fixAction) return;
+          }
+        }
         if (type === TYPE_UNREACHABLE) {
           // the one answer the outage guards can't work out for themselves
           const outage = (finding.details?.outage || {}) as { unreachable?: number };
@@ -171,6 +217,17 @@ export function useFindingFix({
             candidates?: string[];
           };
           fixAction = await prompts.promptAcoustid(d.ambiguous ? d.candidates : undefined);
+          if (!fixAction) return;
+        }
+        if (type === 'genre_enrichment' && !list(finding.details?.added_genres).length) {
+          // #2552: nothing sure to add, only genres that could mean several
+          // allowed ones. ask which, instead of failing
+          const choices = genrePickChoices(finding.details?.ambiguous_genres);
+          if (!choices.length) {
+            await dismiss(finding.id);
+            return;
+          }
+          fixAction = await prompts.promptGenrePick(plainText(finding.details?.name), choices);
           if (!fixAction) return;
         }
         if (type === TYPE_QUALITY) {
@@ -204,6 +261,36 @@ export function useFindingFix({
         }
         if (type === TYPE_SUSPECT_ALBUM) {
           onReidentify(finding);
+          return;
+        }
+      }
+
+      if (!video && type === 'misfiled_song_repair') {
+        try {
+          const preview = await previewSlotMove(
+            Number(finding.details?.target_id),
+            Number(finding.details?.source_id),
+          );
+          const confirmed = await window.showConfirmDialog?.({
+            title: 'Move Song',
+            message: [
+              `Move “${preview.source.title}” from “${preview.source.album_title}” to “${preview.target.album_title}”?`,
+              preview.path.new ? `Destination: ${preview.path.new}` : preview.path.reason,
+              preview.tags.changes.length
+                ? `${preview.tags.changes.length} tag changes are planned.`
+                : '',
+              preview.source_album_left_empty
+                ? 'The emptied source release may leave the library.'
+                : '',
+            ]
+              .filter(Boolean)
+              .join('\n\n'),
+            confirmText: 'Move Song',
+            destructive: true,
+          });
+          if (!confirmed) return;
+        } catch (error) {
+          toast(error instanceof Error ? error.message : 'Could not preview the move', 'error');
           return;
         }
       }
@@ -263,6 +350,22 @@ export function useFindingFix({
             return;
           }
           result = await fixFinding(finding.id, 'delete_confirmed');
+        }
+        if (result.needs_you === 'cross_library') {
+          // #2829: the file would leave its library folder for another one.
+          // only on a yes for this one file
+          const confirmed = await window.showConfirmDialog?.({
+            title: 'Move To Another Library',
+            message: `${result.error || 'This file would move to another library folder.'}\n\nMove it anyway?`,
+            confirmText: 'Move it',
+            destructive: true,
+          });
+          if (!confirmed) {
+            setBusy?.(finding.id, false);
+            refresh();
+            return;
+          }
+          result = await fixFinding(finding.id, 'cross_library');
         }
         toast(
           result.success ? result.message || 'Fixed successfully' : result.error || 'Fix failed',

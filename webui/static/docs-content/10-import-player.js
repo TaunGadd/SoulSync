@@ -131,6 +131,10 @@ The sidebar media player is always visible when a track is loaded. It shows albu
 Click the sidebar player to open the **Now Playing modal** — a full-screen experience with large album art, ambient glow (dominant color from cover art), a frequency-driven audio visualizer, and expanded controls.
 
 ![Now Playing view with large album art and ambient glow](player-nowplaying.jpg)
+
+**When a video ends with nothing after it**, the player goes back to its page after 10 seconds: an episode to its show, on that season with the episode picked out; a movie to its page; a YouTube video to its channel, on that video. The end screen says where it's going ("Back to Lost in 7"). Press any key, click or tap in that time and it stays on the end screen, so **Watch again** and the stars are still there. A video with no page (a home video, a YouTube video with no channel) just closes and leaves you where you played it. Something queued, or the next episode with autoplay on, plays as before, and the Live Guide never stops. Back from the page goes where you were before you pressed play. It works the same in the web player, the Android phone and TV app, and on Roku.
+
+**Watched or unwatched, at any level.** The **⋯** menu (or a right-click or long press on a card) marks a film, an episode, a season, a whole show, a YouTube video, an audiobook, a podcast episode or a whole podcast, or a home video watched or unwatched; a YouTube channel's page marks all its videos. The label follows the check: something watched offers **Mark unwatched**, and a show part way through offers both. Either way it starts from the beginning next time and leaves Continue Watching, and the resume point on your Plex or Jellyfin account goes too. The phone, TV and Roku apps have the same marks.
 `
         },
         {
@@ -194,7 +198,7 @@ The player at \`/player\` levels songs with the ReplayGain SoulSync already meas
 
 **Target loudness** is where levelled songs land (Standard is -18 LUFS, the ReplayGain reference; Loud matches streaming apps). **Pre-amp** adds or takes a little on top. **Prevent clipping** never turns a song up past the point its loudest moment would distort.
 
-A song whose file has no ReplayGain is measured in the background (one at a time, lowest priority; a scan or sync pauses it), and straight away the first time it's played. Until then it plays a little quieter rather than louder than the rest. With Apply ReplayGain tags on (Settings, Library, Processing), what it measures is also written into the file as ReplayGain tags (R128 for Opus), so other players level it too; a hand-tagged file or album is never touched, and a file that already has ReplayGain keeps its own. Turn it on later and what was measured while it was off goes into the files too, without measuring again, and Write Tags adds it as well. Off, nothing is written into your files: the ReplayGain Filler or the library page's ReplayGain buttons do that when you ask, and the Filler uses what was already measured instead of running ffmpeg again.
+A song whose file has no ReplayGain is measured in the background (one at a time, lowest priority; a scan or sync pauses it), and straight away the first time it's played. Until then it plays a little quieter rather than louder than the rest. With Write ReplayGain tags on (Settings, Library, Processing), what it measures is also written into the file as ReplayGain tags (R128 for Opus), so other players level it too; a hand-tagged file or album is never touched, and a file that already has ReplayGain keeps its own. Turn it on later and what was measured while it was off goes into the files too, without measuring again, and Write Tags adds it as well. Turn off Measure right after each download under it and new songs wait for this background check too, which follows Background work (System, Tasks), nights only if you pick that. Off, nothing is written into your files: the ReplayGain Filler or the library page's ReplayGain buttons do that when you ask, and the Filler uses what was already measured instead of running ffmpeg again.
 
 To stop the background measuring, turn off **Measure loudness in the background** (Settings, Library, Tags and artwork, Loudness). Songs that weren't measured then play a little quieter, as above.
 
@@ -212,7 +216,9 @@ SoulSync prepares a lot in the background: it finds intros and credits, measures
 
 **Smart** (the default) watches the machine rather than waiting for nobody to be playing. A conversion running on the CPU, a player that starts buffering, low memory or a busy CPU pause the heavy work on the spot, mid-file, and it carries on where it was once there has been room for a while. A song playing or a direct play doesn't stop it, and a conversion on the GPU leaves the CPU free. A library scan or a playlist sync holds it too.
 
-The other choices: **When nobody is playing** (waits until every screen has stopped), **Nights only** (1 to 7 am) and **Always** (never steps aside, for a machine with room to spare). Pick one in player setup's **Extras** step, or Settings, Server, Background work.
+The other choices: **When nobody is playing** (waits until every screen has stopped), **Nights only** (1 to 7 am) and **Always** (never steps aside, for a machine with room to spare). Pick one in player setup's **Extras** step, or Settings, System, Tasks, where **Song analysis** can also be turned off for good (a pause there only lasts until a restart).
+
+Song analysis skips a song whose file can't be found and tries it again on a later pass; files the library scan already found missing are not asked for at all. It only waits with "the music files aren't reachable right now" when the library folder those files live in can't be reached, like a NAS that is off.
 
 Every job takes what matters first: something someone just played, then what was added lately, then what people watch, then the rest, newest first.
 
@@ -229,15 +235,17 @@ A file it can't reach (a NAS that's switched off) isn't counted as failed: it's 
 **Auto** is the default video quality. The player tells the server what it can do (its screen, the formats it plays, whether it shows HDR) and the speed it measured to the server, and the server picks:
 
 1. **A copy that plays as it is**, with no converting at all: the tallest one that fits the screen and the connection, even another library's copy of the same film. A 1080p screen that can play the 4K file plays it and scales it down itself.
-2. **Otherwise the least converting**: the smallest copy that is still big enough, converted to 1080p, 720p or 480p to suit the screen and the connection.
+2. **Otherwise the least converting**: the smallest copy that is still big enough, converted to 1080p, 720p or 480p to suit the screen and the connection. A device that plays HEVC (a Shield, most TVs, a Roku that says so) gets HEVC when the server's GPU makes it, and then 4K too: a 4K file stays 4K on a 4K screen with a connection that carries about 27 Mbps, with its HDR kept on an HDR screen.
 
 The speed is measured with a 2 MB download from the server, at most every ten minutes, so it covers your server's upload as well as the device's download. If playback keeps stalling, Auto steps down a rung at the same spot (1080p, 720p, then 480p) and stays there for ten minutes. It converts the file that was playing rather than switching to another copy, so a copy on a sleeping drive never makes you wait half a minute.
 
-**Converting 4K**: when the only way to play something is converting a 4K file, the player asks first: convert it, play the original (when the device might manage it), or ask for a smaller copy in another movie library so next time nothing needs converting. Tick **Remember for this device** to stop being asked. Admins choose Ask first, Just convert or Never in Settings, Server, Converting. Never means never: a fixed 1080p, 720p or 480p on a 4K file is refused too.
+**Converting 4K**: when the only way to play something is converting a 4K file, and converting it loses something (it comes out smaller, or loses its HDR), the player asks first. A 4K file converted to 4K HEVC with its HDR kept loses nothing, so nothing is asked. The question offers: convert it, play the original (when the device might manage it), or ask for a smaller copy in another movie library so next time nothing needs converting. Tick **Remember for this device** to stop being asked. Admins choose Ask first, Just convert or Never in Settings, Server, Converting. Never means never: a fixed 1080p, 720p or 480p on a 4K file is refused too.
 
 The answer holds for the whole movie: a step-down after stalling never asks again. After **Play the original**, a step-down converts it at the lower rung instead, or stops stepping when the server doesn't convert 4K. A 4K file's first step down is 1080p.
 
 Pick **Original** or a fixed quality in the player's quality menu to turn Auto off on that device.
+
+**Quality badges**: while the controls are up, the top right corner says what's playing: the picture (**4K**, **1080p**, **720p**...), its HDR (**Dolby Vision**, **HDR10+**, **HDR10**, **HLG**), the sound (**Atmos**, then **TrueHD 7.1**, **DTS-HD MA 5.1**, **AAC Stereo**...), and **Direct** when the file plays as it is or **Converted** with what you get (**Converted · 1080p**, **Converted · H.264 · SDR**). They fade with the controls. A fact the library doesn't know is left out rather than guessed, so a YouTube video or a home video may show only some of them. The same badges show in the web player, the Android app (TV and phone) and on Roku.
 `
         },
         {
@@ -288,6 +296,89 @@ A tempo or key already tagged in the file wins: on a test of 400 songs the tags 
 | \`Escape\` | Close Now Playing modal |
 
 **Media Session API** — SoulSync integrates with your OS media controls (lock screen, system tray) for play/pause, next/previous, and seek.
+`
+        },
+        {
+            id: 'player-home-previews',
+            title: 'Home previews on the TV',
+            lede: 'Rest on a title on the TV home and a muted clip plays where its art is.',
+            body: `
+On the Android TV app and on Roku, rest on a movie, show, episode or downloaded YouTube video on home for a second and a half and a muted clip starts in the big picture at the top. Which clip depends on where you are:
+
+- **Part way in** (30 seconds or more): the 30 seconds before where you stopped. Press **Play** on the remote and it carries on from the moment on screen, with sound.
+- **A show on an episode you haven't started**: the last 30 seconds of the episode you watched before it, marked **Previously** (it stops where the credits start when the server knows them). **Play** starts the next episode from the top.
+- **Anything else**: its trailer, when it has one. **Play** starts it from the beginning.
+- **No trailer**: the picture stays. It never plays a random scene from something you haven't seen.
+- **A YouTube video** you downloaded: part way in, the 30 seconds before where you stopped, and **Play** carries on from there. Otherwise its first 30 seconds, and **Play** starts it from the beginning. A video that isn't downloaded keeps its picture.
+
+The clip stops the moment you move, open the menu, open something else or leave the app, and fades back to the picture. A clip that played to its end doesn't play again until you move away and back.
+
+Clips play the file as it is. One that would need converting is skipped (the picture stays), with one exception: a title in **Continue Watching** that the TV can't play as it is (a 4K AV1 YouTube download on a Shield or a Roku, say) gets just its clip converted, at 720p. That conversion stops when you move on, gives way the moment someone presses Play anywhere and the converter is full, and doesn't start at all while a game is streaming or every converter slot is in use. Play still starts the real stream at your usual quality. Everywhere else on home, a clip that needs converting keeps its picture. On Roku that means fewer clips until you have played something once, which tells the server what the Roku can play. Previews don't show in Server Activity.
+
+**Player settings, Home previews** turns them off. The Android TV app plays them on Wi-Fi and wired connections only, unless you pick **Always**; on Roku it's on or off. The phone app doesn't have them yet.
+`
+        },
+        {
+            id: 'player-favorite-channels',
+            title: 'Favorite Channels on Home',
+            lede: 'What is on the guide channels you starred, right under On Live TV right now.',
+            body: `
+Star a channel in the guide (**Add to favorites** beside its name) and home gets a **Favorite channels** row, in the web player and the phone and TV app: one card for each favorite, in the order you starred them, with what is airing now, how far in it is and its artwork. Pick one and it does what the **On Live TV right now** row does: the app tunes the channel, the web player opens the guide on your favorites. Favorites are kept on the server, so every screen of a profile has the same ones.
+
+The row only shows while you have favorites and the video side is on. It is a normal home row: **Customize home** hides it, moves it or makes its cards larger. A home you arranged before it existed gets it switched on, just under the live row.
+`
+        },
+        {
+            id: 'player-make-channel',
+            title: 'Make a Channel',
+            lede: 'Your own guide channel: the shows, films and YouTube channels you pick, airing the way you say.',
+            body: `
+**Make a channel** at the top of the guide starts with a few starting points: **Pick my own**, **Saturday morning cartoons**, **Movie night**, **Comfort TV**, **Just added** and **One show, start to finish**. Each one fills the form in; change anything after.
+
+**What's on it**: search for a show, a film or a YouTube channel and add it. Mix them however you like. Each one gets:
+
+- **How often**: **Less**, **Normal** or **More**. More airs about twice as often as normal, less about half as often.
+- **Choose seasons** (shows): only the seasons you pick. A picked show airs every episode you have, not a sample.
+- **×** takes it off.
+
+**Also add everything that matches** adds whole groups on top of your picks: movies, TV or YouTube by genre, decade, studio, network, people (an actor, a director), a film series, a lowest score, only what's new or only what's fine for kids. **Keep off** takes things back out of what the rules match.
+
+**How it airs**:
+
+- **Everything takes turns**: each show, the films and each YouTube channel take turns, so nothing airs twice in a row.
+- **Shuffled** or **In order**.
+- **Episodes back to back**: one, or 2 to 4 episodes of a show at a time.
+- **Films**: any time, or evenings only.
+
+**Coming up** shows the next few hours exactly as the guide will air them, and how much is on it, as you change things. **Make it** saves it. An admin can make a channel for everyone on the server; anyone can make their own.
+
+**Your channels**, next to **Make a channel**, lists every channel you made: **Edit** one to rename it or change what's on it, or **Delete** it. A channel with nothing to air right now isn't in the guide, but it's in this list. The Android and Roku apps have the same button. You can also pick the channel in the guide to change it. **Save a copy** keeps the old one and saves the changes as a new channel. Channels made before picks existed air exactly as they did until you change them.
+`
+        },
+        {
+            id: 'player-seasonal-channels',
+            title: 'Seasonal Channels',
+            lede: 'Holiday channels made from your own library, on the guide around each holiday.',
+            body: `
+When a holiday comes up, its channels appear at the top of the guide under **In season**, and leave again after it. For Christmas that is every Christmas movie, every Christmas episode from every show, **Hallmark Christmas**, Christmas romance, cartoons and classics, and one for kids. You get the ones you have enough for.
+
+| Holiday | On the guide |
+|---|---|
+| Valentine's Day | February 1 to 15 |
+| St. Patrick's Day | March 10 to 18 |
+| Easter | two weeks before, to the day after |
+| Fourth of July | June 28 to July 5 |
+| Halloween | October 1 to November 1 |
+| Thanksgiving | two weeks before, to the weekend after |
+| Hanukkah | five days before, through the last night |
+| Christmas | November 15 to January 6 |
+| New Year's | December 27 to January 2 |
+
+**How it knows**: from the title and the description, when an episode first aired, and a list of films that belong without saying so, like Die Hard. A film whose description never mentions the holiday can be missed: make a channel and pick it by hand.
+
+They are numbered from 11, so no other channel's number moves. Everyone sees only what their profile can already see, and you can hide or rename one in **Your lineup** like any other.
+
+**For admins**: **Player > Settings > Live guide > Seasonal channels** keeps them on **All year** or turns them **Off**, for everyone.
 `
         },
     ]
@@ -432,6 +523,8 @@ In the player's **Settings**, under **Converting**:
 - **Conversions at once**: players and casts together. Past it, a screen is told the server is busy.
 - **Test GPU** finds the GPU again and runs a real 1080p clip through it: decoded, scaled and encoded on the card. Anything marked off gets another go.
 
+**HEVC and 4K**: a device that plays HEVC gets HEVC, not H.264: about half the size for the same picture, up to 4K, and HDR10 or HLG kept as HDR on an HDR screen (NVIDIA, AMD and Apple GPUs; Intel and VA-API tone map HDR as before). The server checks the GPU makes HEVC with a real test encode first; the CPU always makes H.264 at 1080p at most. A 4K conversion is timed as it starts: if the server can't make it as fast as it plays (a 4K AV1 file the GPU can't decode leans on the CPU), it steps down to 1080p and remembers that kind of file for two weeks, so the next one starts at 1080p instead of stuttering first. **Test GPU** forgets that and tries 4K again.
+
 Only what has to change is converted. A picture a screen plays is copied, so an H.264 file with AC3 sound only has its sound converted. The picture is converted when the codec doesn't play, for 10-bit H.264 (anime encodes), when a smaller quality is picked, and when a copied picture is over the quality's bitrate (1080p 8 Mbps, 720p 4 Mbps, 480p 1.5 Mbps).
 
 On a GPU the file is decoded, scaled and encoded on the card. HDR tone mapping and drawn-in subtitles still run on the CPU, with the GPU decoding and encoding. If the GPU fails before a stream starts, that stream runs again on the CPU at once and you only see a slower start. The server tests the GPU again; one that fails is off until you press **Test GPU**, with the reason under **Fell back to the CPU** and on the stream in **Server Activity**. A file the GPU can't decode (10-bit H.264 on NVIDIA) decodes on the CPU from then on, still encoding on the GPU.
@@ -459,6 +552,18 @@ Open **Player → Settings → Live TV** to add a tuner or playlist:
 - **XMLTV guides**: add any \`.xml\` or \`.xml.gz\` guide feed (URL or local file). Channels match automatically by \`tvg-id\`, or you can map them manually.
 
 **Shared tuners**: when several people watch the same channel, SoulSync relays one shared HLS stream instead of taking a second tuner. When the last viewer leaves, the tuner is released automatically.
+
+**In the guide**: live channels have their own **Live TV** rows on the same timeline as SoulSync's channels, with their real listings: Earlier and Later, the find box, Favorites and On Now all reach them. Pick what's airing to watch it; a later program shows in the panel above. **Show** beside the filters picks every channel, Live TV only or SoulSync channels only, remembered on that screen. An admin can hide a whole source from the guide under Live TV settings (playlists, antenna tuners, SoulSync's channels, channels people made); it stays set up.
+
+**Logos, marks and colours**: each live channel shows its station logo (an admin's own, set per channel in Live TV settings, then the playlist's, then the guide's), or its call sign when there is none. Airings carry the guide feed's own marks: **LIVE**, **NEW**, **REPEAT**, **PREMIERE**, **HD** and **4K**, never guessed. **Colour by category** tints sports, movies, kids and news airings, with a legend; switch it off beside the filters. The panel above the grid is the **Program preview**: the airing it shows is outlined in the grid, it has the episode, times, rating, categories and the whole description (behind **More**), and **Hide** folds it away. **Details** opens the full listing without tuning.
+
+**Live TV filters**: **Groups** picks one or more of the playlist's groups (searchable; star one to pin it beside the filters), a genre narrows to airings in that category, and the mark buttons keep channels airing something LIVE, NEW, a REPEAT, a PREMIERE or HD in the guide's window. They work with Favorites and the find box, are kept per profile, and **Reset** clears them.
+
+**Who sees which groups**: in Live TV settings an admin sets, for each permission template (or one profile on its own), which groups it may watch: **Allow** keeps only the allowed groups, **Deny** always wins, and a profile with no rule sees every channel. Each column shows how many channels it leaves. The server applies it everywhere, the stream included, so a hidden channel cannot be tuned from a saved link.
+
+**Playback**: Live TV settings has a **Playback** section. **Video** on Automatic reads each channel's real video when it starts and remembers it: 8-bit progressive H.264 passes straight through, while MPEG-2, HEVC, 10-bit and interlaced video is converted (and deinterlaced). If a browser still gets sound with no picture, the player asks once to convert that channel. Or always pass through, or always convert; converting uses the same GPU as Converting, or the CPU, where **CPU speed**, **Largest size** and **Frame rate** keep a small server up with live. **Browser buffer** is how far a browser reads ahead (not the rewind); **Rewind (timeshift)** is how far back viewers can go, and what each playing channel keeps on disk. **Segment length**, **Channels at once**, **Startup wait** and **Reconnect** tune the relay, and **Cache folder** moves the segments elsewhere (SoulSync checks it can write there before saving). While watching, **Stats** shows the relay on the server (running, direct or converting, the source's codecs, bitrate, how fresh the newest segment is, the last problem it hit), this browser (buffered ahead, how far behind live, dropped frames) and the timeshift, each on its own.
+
+**Guide data**: under the sources, **Guide data** shows each guide feed's last and next refresh, its last error (with any password or token taken out), how many programs it holds and how far the listings run. Feeds refresh on their own every 12 hours; pick another interval there, or **Refresh now**. A feed published in the wrong time zone gets a **Time shift** in half hours, applied at once. Each channel says how it found its listings (its guide id, \`tvg-id\`, number or name) with what's on now and next; tick **Only channels without listings** to see what didn't match and type or pick its guide id from the feed's ids. A guide id you set is kept across refreshes.
 `
         },
     ]
@@ -500,6 +605,22 @@ Animated emoji: Noto Animated Emoji by Google, CC BY 4.0.
 `
         },
         {
+            id: 'psocial-share-link',
+            title: 'One-Time Share Links',
+            lede: 'Give someone with no account one title, once, for a day.',
+            body: `
+Open the \u22ef menu on a film, show, season, episode, album or song (or **One-time link** on an album's page) and pick **Share a one-time link**. Send the link however you like.
+
+- **It opens once.** The page shows what you shared and a Play button; whoever presses Play first has it. Looking at the page, or a chat app making a preview, doesn't use it up.
+- They have **24 hours to press Play**, then **24 hours to watch** as often as they like. A refresh is fine. Closing the tab ends it.
+- The page is this same player with only that title in it, in order: an album's songs, a season's episodes, or a whole show season by season with the specials last. Nothing else on the server can be reached with the link, and nothing they play is recorded.
+- They see what **you** can see. A library hidden from you, your age limit and the quality limit for watching away from home all count.
+- **Settings \u2192 Shared links** lists your links, says when one was opened and what's playing, and **End** stops it. Admins see everyone's.
+- Only people with **Share links** turned on in their permissions can make them; admins always can.
+- For someone outside your home the server needs an address that works from outside (Settings \u2192 Devices). The share window says so when it doesn't have one, and warns you when this server doesn't ask anyone to sign in.
+`
+        },
+        {
             id: 'psocial-comments',
             title: 'Comments, Replies and Reactions',
             lede: 'Every title page has a conversation.',
@@ -507,6 +628,28 @@ Animated emoji: Noto Animated Emoji by Google, CC BY 4.0.
 Comments sit on a title's page, newest first. Each takes reactions (yours is lit; tap one to add or take it back) and replies, one level deep. The author hears about a reply or a reaction. You can delete your own; an admin can take down anyone's. The moments you kept for yourself show under the comments as time chips.
 
 The line above the comments says how many people reacted while watching, with what they reacted most.
+`
+        },
+        {
+            id: 'player-watchlist-sync',
+            title: 'Watchlist Sync (Plex, Jellyfin, Emby)',
+            lede: 'Your watchlist kept in step with your own Plex watchlist or your Jellyfin or Emby favorites.',
+            body: `
+Open **Settings \u2192 Watchlist sync** in the player. Everyone links their own account, so each person's list stays theirs.
+
+- **Plex**: **Connect Plex** opens Plex's own page to approve SoulSync (your password stays with Plex). Admins can also pick **Use the server's Plex account**. A Plex watchlist holds any title, so titles you don't own come over too.
+- **Jellyfin or Emby**: uses the favorites of the user your profile is set to (an admin sets it in Settings \u2192 Profiles). Favorites only hold titles the server has, so a title it doesn't have waits and goes over once it does.
+- **Direction**: **Bring in** (the default) brings changes made there here, **Send out** sends changes made here there, **Both ways** does both.
+- **Sync on its own** syncs every 30 minutes and soon after you change your watchlist. **Sync now** runs it right away.
+
+How it stays safe:
+
+- Titles match by TMDB id, never by name.
+- Only changes move: a title added on one side since the last sync is added on the other, one removed is removed. A title you removed doesn't come back.
+- The first sync (and the first after you change the direction) shows what would change first, and a first sync never removes anything.
+- If Plex or the server can't be read, nothing changes. If a whole list empties at once, the removals wait for **Sync anyway**.
+- A title you don't own sits on your watchlist with a **Not in your library** tag and opens its title page. Saving it never downloads or requests it; **Request** on that page still does that. When the library gets it, it shows as a normal title and you're told it arrived.
+- An admin can turn watchlist sync off for everyone in the same section.
 `
         },
         {

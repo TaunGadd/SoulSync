@@ -196,6 +196,48 @@ class TestDatabaseUpdate:
         assert state['last_progress_at'] > old_epoch
 
 
+    def test_a_beating_scan_with_no_artist_done_is_not_stalled(self, monkeypatch):
+        """a Navidrome album census reads 250k albums before the first artist
+        is processed: 85 minutes with the counts still, beating all along.
+        The handler's watchdog failed it as stalled after 30 minutes."""
+        import types
+        import core.automation.handlers.database_update as module
+
+        clock = {'now': 1_000_000.0}
+        state = {'status': 'idle'}
+        executor = _StubExecutor()
+
+        def fake_sleep(seconds):
+            clock['now'] += seconds
+            if state.get('status') == 'running':
+                state['last_progress_at'] = clock['now']  # the scan's heartbeat
+                if clock['now'] - 1_000_000.0 > 85 * 60:
+                    state['status'] = 'finished'
+
+        monkeypatch.setattr(module, 'time', types.SimpleNamespace(
+            time=lambda: clock['now'], sleep=fake_sleep))
+        deps = _build_deps(get_db_update_state=lambda: state, db_update_executor=executor)
+        result = auto_start_database_update({'_automation_id': 'auto-census'}, deps)
+        assert result['status'] == 'completed'
+
+    def test_a_silent_scan_is_still_stalled(self, monkeypatch):
+        import types
+        import core.automation.handlers.database_update as module
+
+        clock = {'now': 1_000_000.0}
+        state = {'status': 'idle'}
+
+        def fake_sleep(seconds):
+            clock['now'] += seconds
+
+        monkeypatch.setattr(module, 'time', types.SimpleNamespace(
+            time=lambda: clock['now'], sleep=fake_sleep))
+        deps = _build_deps(get_db_update_state=lambda: state, db_update_executor=_StubExecutor())
+        result = auto_start_database_update({'_automation_id': 'auto-silent'}, deps)
+        assert result == {'status': 'error', 'reason': 'Stalled (no progress)',
+                          '_manages_own_progress': True}
+
+
 class TestDeepScan:
     def test_already_running_returns_skipped(self):
         state = {'status': 'running'}
@@ -613,14 +655,45 @@ class TestFullCleanupQuarantineStep:
         monkeypatch.setattr(dl_cleanup, 'sweep_orphaned_download_audio', lambda *a, **k: [])
         q = tmp_path / 'ss_quarantine'
         q.mkdir()
-        (q / 'a.flac').write_bytes(b'')
-        (q / 'album').mkdir()
+        (q / '20200101_120000_a.flac.quarantined').write_bytes(b'')   # years old
+        (q / '20200101_120000_album').mkdir()
         run, deps, lines = self._deps(tmp_path)
         result = run({}, deps)
         assert result['status'] == 'completed'
         assert result['quarantine_removed'] == '2'
         assert os.listdir(q) == []
-        assert {'log_line': 'Quarantine: removed 2 items', 'log_type': 'success'} in lines
+        assert {'log_line': 'Quarantine: removed 2 items older than 7 days, kept 0',
+                'log_type': 'success'} in lines
+
+    def test_a_file_still_under_review_survives_the_12_hour_sweep(self, tmp_path, monkeypatch):
+        # the seeded Full Cleanup runs every 12 h: it used to empty files
+        # quarantined minutes earlier, before anyone could approve them, while
+        # quarantine_source_blocks kept their sources blocked for good
+        from datetime import datetime
+        from core.downloads import cleanup as dl_cleanup
+        monkeypatch.setattr(dl_cleanup, 'sweep_orphaned_download_audio', lambda *a, **k: [])
+        q = tmp_path / 'ss_quarantine'
+        q.mkdir()
+        stem = datetime.now().strftime('%Y%m%d_%H%M%S') + '_07. Artist - Track'
+        (q / (stem + '.flac.quarantined')).write_bytes(b'')
+        (q / (stem + '.json')).write_text('{}')
+        run, deps, lines = self._deps(tmp_path)
+        result = run({}, deps)
+        assert result['quarantine_removed'] == '0'
+        assert sorted(os.listdir(q)) == [stem + '.flac.quarantined', stem + '.json']
+
+    def test_keep_days_zero_keeps_the_old_empty_everything(self, tmp_path, monkeypatch):
+        from datetime import datetime
+        from core.downloads import cleanup as dl_cleanup
+        monkeypatch.setattr(dl_cleanup, 'sweep_orphaned_download_audio', lambda *a, **k: [])
+        q = tmp_path / 'ss_quarantine'
+        q.mkdir()
+        (q / (datetime.now().strftime('%Y%m%d_%H%M%S') + '_x.json')).write_text('{}')
+        run, deps, lines = self._deps(tmp_path)
+        deps.config_manager._values['quarantine.keep_days'] = 0
+        result = run({}, deps)
+        assert result['quarantine_removed'] == '1' and os.listdir(q) == []
+        assert {'log_line': 'Quarantine: removed 1 items', 'log_type': 'success'} in lines
 
     def test_a_missing_quarantine_is_zero(self, tmp_path, monkeypatch):
         from core.downloads import cleanup as dl_cleanup

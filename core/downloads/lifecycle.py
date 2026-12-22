@@ -28,6 +28,7 @@ from __future__ import annotations
 from utils.logging_config import get_logger
 import os
 import shutil
+import threading
 import time
 import traceback
 from dataclasses import dataclass
@@ -1085,6 +1086,14 @@ def _run_batch_completion_side_effects(batch_id: str, batch: dict, deps: Lifecyc
         # already in its folder, or navidrome shows two albums
         _adopt_loose_tracks(_cons_files, cons_tag, batch.get('album_context'))
 
+    # a track whose own musicbrainz lookup failed (a 503) has no release id
+    # while the rest of its album has one, and the pass above asks musicbrainz
+    # again, so it fails just when it is needed (jojo5568). the answer is in
+    # the album's other files: no network
+    if _cons_files:
+        from core.album_consistency import fill_album_release_ids
+        fill_album_release_ids([fi.get('path') for fi in _cons_files], cons_tag)
+
     # LIDARR HANDOFF (lidarr_download.import_through_lidarr): Lidarr imports
     # the batch into the library. Last, because it identifies each file by the
     # album tags the consistency pass above has just made agree.
@@ -1093,6 +1102,47 @@ def _run_batch_completion_side_effects(batch_id: str, batch: dict, deps: Lifecyc
         hand_batch_to_lidarr(batch_id, batch, tasks_snapshot)
     except Exception as _handoff_err:  # noqa: BLE001 — the batch is already complete
         logger.warning(f"{tag} Lidarr handoff failed (files stay in the Lidarr imports folder): {_handoff_err}")
+
+
+_WISHLIST_BATCH_IDS = ('wishlist', 'wishlist_manual')
+
+
+def stamp_wishlist_failure_now(batch: dict, track_info: dict, *, start=None) -> bool:
+    """Count a wishlist track's failed attempt the moment its task fails.
+
+    The attempt used to be stamped only when the whole batch finished
+    (``add_failed_tracks_to_wishlist``), so a restart in the middle of a
+    batch lost every failure it had seen: those tracks still read as never
+    tried, and a cycle taking the least-tried tracks first picked them again
+    ahead of tracks that had never had a turn (dec 11). The row is already on
+    the wishlist for a wishlist batch, so the stamp can happen now; the batch
+    end skips a track marked ``attempt_stamped``. Other batches keep the
+    batch-end stamp (their rows are added there, add-then-stamp). The write
+    runs off the caller's thread: this is called with tasks_lock held."""
+    if not isinstance(batch, dict) or batch.get('playlist_id') not in _WISHLIST_BATCH_IDS:
+        return False
+    if batch.get('requeue_failed_to_wishlist', True) is False:
+        return False
+    track_data = track_info.get('track_data') or {}
+    if not isinstance(track_data, dict) or not track_data.get('id'):
+        return False
+    track_info['attempt_stamped'] = True
+    profile_id = batch.get('profile_id', 1)
+    reason = track_info.get('failure_reason', '')
+
+    def _stamp():
+        try:
+            from core.wishlist.processing import record_failed_attempt
+            from core.wishlist.service import get_wishlist_service
+            record_failed_attempt(get_wishlist_service(), track_data, reason, profile_id)
+        except Exception as e:  # noqa: BLE001 - best effort, like the batch-end stamp
+            logger.debug("early wishlist attempt stamp failed: %s", e)
+
+    if start is not None:
+        start(_stamp)
+    else:
+        threading.Thread(target=_stamp, name='wishlist-attempt-stamp', daemon=True).start()
+    return True
 
 
 def on_download_completed(batch_id: str, task_id: str, success: bool, deps: LifecycleDeps) -> None:
@@ -1211,6 +1261,7 @@ def _on_download_completed(batch_id: str, task_id: str, success: bool, deps: Lif
                     logger.warning(f"[Batch Manager] Added cancelled track to batch tracking: {track_info['track_name']}")
                     add_activity_item("", "Download Cancelled", f"'{track_info['track_name']}'", "Now")
                 elif task_status in ('failed', 'not_found'):
+                    stamp_wishlist_failure_now(download_batches[batch_id], track_info)
                     download_batches[batch_id]['permanently_failed_tracks'].append(track_info)
                     if task_status == 'not_found':
                         logger.info(f"[Batch Manager] Added not-found track to batch tracking: {track_info['track_name']}")

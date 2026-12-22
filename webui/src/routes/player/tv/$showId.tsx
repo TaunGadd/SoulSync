@@ -8,6 +8,7 @@ import { resumeFrom } from '../-engine/resume';
 import { remaining, shortDate } from '../-lib/format';
 import { backdropSet, remoteImage, stillSet, WIDE_SIZES } from '../-lib/images';
 import { episodeItems } from '../-lib/play-items';
+import { arrivalEpisode, playSearch, usePlayOnArrival } from '../-lib/play-on-arrival';
 import { backdropUrl, fraction, moreLikeThis, posterUrl, proxiedImage } from '../-lib/rails';
 import { rankVersions, resolutionLabel } from '../-lib/video';
 import {
@@ -25,6 +26,7 @@ import {
 } from '../-player.api';
 import { Comments } from '../-ui/comments';
 import { MoreButton, openContextMenu, type ContextMenuTarget } from '../-ui/context-menu';
+import { CopyButton } from '../-ui/copy-button';
 import {
   DetailLayout,
   ExtrasVideos,
@@ -61,12 +63,16 @@ import { CastRow, VersionPicker } from '../-ui/video-parts';
 import { WatchlistButton } from '../-ui/watchlist';
 
 export const Route = createFileRoute('/player/tv/$showId')({
-  validateSearch: (search: Record<string, unknown>): { season?: number; episode?: number } => {
+  validateSearch: (
+    search: Record<string, unknown>,
+  ): { season?: number; episode?: number; play?: true } => {
     const sNum = Number(search.season);
     const eNum = Number(search.episode);
     return {
       ...(Number.isInteger(sNum) && sNum >= 0 ? { season: sNum } : {}),
       ...(Number.isInteger(eNum) && eNum >= 0 ? { episode: eNum } : {}),
+      // ?play=1: the manager's Play button (#2525); with ?season= it plays that season
+      ...playSearch(search),
     };
   },
   component: ShowPage,
@@ -199,6 +205,8 @@ function EpisodeRow({
   const menuTarget = (): Omit<ContextMenuTarget, 'x' | 'y'> => ({
     kind: 'episode',
     id: String(episode.id),
+    // the page's own merge of the player's place and the server's: its check is right
+    watched: !!episode.watched,
     title: epIssueTitle,
     subtitle: showTitle,
     artwork: episode.has_still ? stillSet(episode.id).src : null,
@@ -514,7 +522,7 @@ function EpisodeRow({
 function ShowPage() {
   const sections = useSections();
   const id = Number(Route.useParams().showId);
-  const { season: wanted, episode: targetEpisode } = Route.useSearch();
+  const { season: wanted, episode: targetEpisode, play: playNow } = Route.useSearch();
   const navigate = useNavigate({ from: '/player/tv/$showId' });
   const ok = sections.tv && Number.isFinite(id);
   const detail = useQuery({ ...showDetailQuery(id), enabled: ok, retry: false });
@@ -568,6 +576,21 @@ function ShowPage() {
     ...progressLookupQuery('episode', episodeIds),
     enabled: ok && episodeIds.length > 0,
   });
+
+  // the manager's Play (#2525): a season plays its first unwatched episode,
+  // the show plays what's up next
+  const arrival =
+    detail.data && playNow ? arrivalEpisode(seasons, wanted, upNextEpisode) : undefined;
+  usePlayOnArrival(
+    playNow,
+    detail.data && arrival !== undefined
+      ? () => {
+          const queue = episodeItems(detail.data!, seasons, arrival);
+          if (queue.length) playItems(queue, 0);
+        }
+      : undefined,
+    !sections.tv || detail.isError || (!!detail.data && arrival === undefined),
+  );
 
   const filesByEpisode = useMemo(() => {
     const map = new Map<number, VideoFile[]>();
@@ -657,6 +680,15 @@ function ShowPage() {
               }
               why="There are no episodes on disk yet."
             />
+            {firstOwnedEpisode ? (
+              <CopyButton
+                key={id}
+                kind="show"
+                id={String(id)}
+                title={show.title}
+                label="Copy every episode"
+              />
+            ) : null}
             <WatchlistButton kind="show" id={id} />
             <RateButton kind="show" id={String(id)} meta={{ title: show.title }} />
             <TrailerButton kind="show" id={id} />
@@ -667,6 +699,8 @@ function ShowPage() {
                 kind: 'show',
                 page: true,
                 id: String(id),
+                // none watched: only "mark all watched"; some or all: both
+                watched: show.watched_episodes ? null : false,
                 title: show.title,
                 artwork: show.has_poster !== false ? `/api/video/poster/show/${id}` : null,
                 download: firstOwnedEpisode ? { type: 'show', id: String(id) } : null,
@@ -776,6 +810,17 @@ function ShowPage() {
                       />
                     ) : null}
                     {(current.episode_owned ?? 0) > 0 ? (
+                      <CopyButton
+                        key={current.season_number}
+                        kind="show"
+                        id={String(id)}
+                        season={current.season_number}
+                        title={`${show.title} · ${current.season_number === 0 ? 'Specials' : `Season ${current.season_number}`}`}
+                        label="Copy season"
+                        small
+                      />
+                    ) : null}
+                    {(current.episode_owned ?? 0) > 0 ? (
                       <DownloadButton
                         type="season"
                         id={`${id}:${current.season_number}`}
@@ -793,6 +838,10 @@ function ShowPage() {
                         title: `${show.title} · ${current.season_number === 0 ? 'Specials' : `Season ${current.season_number}`}`,
                         href: `/player/tv/${id}?season=${current.season_number}`,
                         report: seasonReport(id, show.title, current.season_number),
+                        watchedItems: current.id
+                          ? { type: 'season', ids: [String(current.id)] }
+                          : null,
+                        watched: current.episodes.some((e) => e.watched) ? null : false,
                       })}
                     />
                     {(current.episode_owned ?? 0) <

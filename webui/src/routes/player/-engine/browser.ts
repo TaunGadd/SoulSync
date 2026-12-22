@@ -6,9 +6,11 @@
  */
 
 import { apiClient } from '@/app/api-client';
+import { sharePicture, visiting } from '@/platform/share-visit';
 import { appURL } from '@/platform/url-base';
 
 import type { FourKQuestion } from '../-ui/playback/fourk-ask';
+import type { TrackAnalysis } from './automix';
 import type { EngineDeps, Playable, Quality, SavedPosition, TrackPick } from './engine';
 import type { Loudness } from './loudness';
 import type { Tracks } from './tracks';
@@ -18,6 +20,13 @@ import { progressPayload } from '../-lib/progress';
 import { askFourK } from '../-ui/playback/fourk-ask';
 import { deviceCaps, measuredKbps, rememberedFourK } from './auto-caps';
 import { getCachedTrackBlobUrl, getCachedTrackLoudness } from './crossfade';
+import {
+  applyEqToChain,
+  buildEqChain,
+  getActiveEqProfile,
+  subscribeEq,
+  type EqAudioChain,
+} from './eq';
 
 const STORE_PREFIX = 'ss-player:';
 const PLAYABLE_TIMEOUT_MS = 90_000;
@@ -72,14 +81,18 @@ async function playable(item: PlayItem, quality: Quality, pick: TrackPick): Prom
       duration: item.duration ?? null,
     };
   }
-  // auto quality: what this screen can do and the speed to the server
-  // (videos only; a song plays as it is)
+  // capabilities describe the screen, not the quality mode: send them on
+  // every video play so manual quality picks get the same remux/codec
+  // decisions as auto. speed, stall cap, and 4K consent stay auto-only.
   const video = item.type !== 'track' && item.type !== 'audiobook';
   const auto: Record<string, string | number> = {};
-  if (quality === 'auto' && video) {
+  if (video) {
     const caps = deviceCaps();
-    const kbps = await measuredKbps();
-    Object.assign(auto, caps, kbps ? { kbps } : {}, pick.cap ? { cap: pick.cap } : {});
+    Object.assign(auto, caps);
+    if (quality === 'auto') {
+      const kbps = await measuredKbps();
+      Object.assign(auto, kbps ? { kbps } : {}, pick.cap ? { cap: pick.cap } : {});
+    }
   }
   // this item's own answer first (a reload mid-movie), then this device's
   const carried = quality === 'auto' && video ? pick.confirm4k : undefined;
@@ -171,7 +184,7 @@ async function tracks(item: PlayItem): Promise<Tracks> {
     // the file's own chapters, each with its picture once the server made it
     chapters: (body.chapters ?? []).map((c) => ({
       ...c,
-      thumb: c.thumb ? appURL(c.thumb) : null,
+      thumb: c.thumb ? sharePicture(appURL(c.thumb)) : null,
     })),
     // the skip markers (intro, credits, recap) the server picked
     markers: body.markers ?? [],
@@ -281,11 +294,29 @@ const store = {
 interface Graph {
   ctx: AudioContext;
   level: GainNode;
+  eq: EqAudioChain;
   gain: GainNode;
   analyser: AnalyserNode;
 }
 const graphs = new WeakMap<HTMLMediaElement, Graph>();
+const activeGraphs = new Set<Graph>();
+let eqSubscribed = false;
 let sharedCtx: AudioContext | null = null;
+
+function ensureEqSubscription() {
+  if (eqSubscribed) return;
+  eqSubscribed = true;
+  subscribeEq(() => {
+    const profile = getActiveEqProfile();
+    for (const g of activeGraphs) {
+      try {
+        applyEqToChain(g.eq, g.ctx, profile, false);
+      } catch {
+        /* context closed */
+      }
+    }
+  });
+}
 
 /** levelling ramps: a change while playing glides over this time constant (s) */
 const LEVEL_RAMP = 0.12;
@@ -323,14 +354,19 @@ function graph(el: HTMLMediaElement): Graph | null {
   if (!ctx || !mayWire(ctx)) return null;
   try {
     const level = ctx.createGain();
+    const eq = buildEqChain(ctx);
+    applyEqToChain(eq, ctx, getActiveEqProfile(), true);
     const gain = ctx.createGain();
     const analyser = ctx.createAnalyser();
     analyser.fftSize = 2048;
     analyser.smoothingTimeConstant = 0.6;
-    ctx.createMediaElementSource(el).connect(level).connect(gain).connect(ctx.destination);
+    ctx.createMediaElementSource(el).connect(level).connect(eq.input);
+    eq.output.connect(gain).connect(ctx.destination);
     gain.connect(analyser);
-    const made = { ctx, level, gain, analyser };
+    const made = { ctx, level, eq, gain, analyser };
     graphs.set(el, made);
+    activeGraphs.add(made);
+    ensureEqSubscription();
     if (ctx.state === 'suspended') void ctx.resume();
     // a context the browser held back plays nothing: start it on the next play
     el.addEventListener('play', () => {
@@ -442,7 +478,78 @@ function ended(item: PlayItem, queue: readonly PlayItem[]) {
   if (item.type === 'track') announceFinished(item, queue);
 }
 
+/** batch-fetch waveform, BPM, Camelot key, and Smart Fade cues for upcoming tracks */
+async function trackAnalysisBatch(ids: readonly string[]): Promise<Record<string, TrackAnalysis>> {
+  const clean = ids.filter((id) => /^\d+$/.test(id)).slice(0, 50);
+  if (!clean.length) return {};
+  const body = await apiClient
+    .get('analysis/tracks', { searchParams: { ids: clean.join(',') }, timeout: 8_000 })
+    .json<{ tracks?: Record<string, TrackAnalysis> }>();
+  return body.tracks ?? {};
+}
+
+/** reorder a music queue for smooth DJ flow (sonic embedding + Camelot + BPM) */
+async function flowOrder(trackIds: readonly string[], seedId: string): Promise<string[] | null> {
+  const nums = trackIds.filter((id) => /^\d+$/.test(id)).map((id) => Number(id));
+  if (nums.length < 3) return null;
+  const body = await apiClient
+    .post('analysis/automix/flow', {
+      json: { track_ids: nums, seed_track_id: /^\d+$/.test(seedId) ? Number(seedId) : nums[0] },
+      timeout: 12_000,
+    })
+    .json<{ success?: boolean; track_ids?: number[] }>();
+  if (!body.success || !Array.isArray(body.track_ids)) return null;
+  return body.track_ids.map((n) => String(n));
+}
+
+function audioContext(): AudioContext | null {
+  return sharedCtx && sharedCtx.state === 'running' ? sharedCtx : null;
+}
+
+// ── a shared link's visitor: nothing they do is kept on the server ─────
+
+const VISIT_AT = 'soulsync.share.at';
+
+/** where each title was left, for as long as this tab is open */
+export function visitPositions(): Record<string, SavedPosition> {
+  try {
+    return JSON.parse(sessionStorage.getItem(VISIT_AT) ?? '{}') as Record<string, SavedPosition>;
+  } catch {
+    return {};
+  }
+}
+
+function saveVisit(item: PlayItem, position: number, _duration: number | null, finished: boolean) {
+  if (!finished && position < 5) return;
+  try {
+    const all = { ...visitPositions(), [`${item.type}:${item.id}`]: { position, finished } };
+    sessionStorage.setItem(VISIT_AT, JSON.stringify(all));
+  } catch {
+    /* private window: it starts from the top next time */
+  }
+}
+
+function visitorDeps(deps: EngineDeps): EngineDeps {
+  return {
+    ...deps,
+    progress: async (item) => visitPositions()[`${item.type}:${item.id}`] ?? null,
+    save: saveVisit,
+    watched: undefined,
+    ended: undefined,
+    listened: undefined,
+    counted: undefined,
+    saveSubtitleDelay: undefined,
+    trackAnalysisBatch: undefined,
+    flowOrder: undefined,
+  };
+}
+
 export function browserDeps(): EngineDeps {
+  const deps = everyoneDeps();
+  return visiting() ? visitorDeps(deps) : deps;
+}
+
+function everyoneDeps(): EngineDeps {
   return {
     createMedia,
     playable,
@@ -452,6 +559,9 @@ export function browserDeps(): EngineDeps {
     level,
     levelDetached,
     analyser,
+    audioContext,
+    trackAnalysisBatch,
+    flowOrder,
     tracks,
     subtitle,
     saveSubtitleDelay,

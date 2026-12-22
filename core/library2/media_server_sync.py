@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from typing import Any, Dict, Optional
 
 from utils.logging_config import get_logger
@@ -80,6 +81,38 @@ def _genres_json(obj: Any) -> Optional[str]:
     return json.dumps(genres) if genres else None
 
 
+def _genre_owner(server_source: str) -> Optional[str]:
+    """who the genres are recorded as written by (#2487). an import comes
+    through here as "soulsync", but its genres are a provider's (spotify,
+    deezer...), so it isn't stamped as a media server: left unowned, the way
+    rows were before the order existed"""
+    src = str(server_source or "").lower()
+    return None if src in ("", "soulsync") else src
+
+
+def _server_genres(cursor, table: str, entity_id: int, server_source: str,
+                   genres_json: Optional[str]) -> Optional[str]:
+    """#2487: the server's genres as this row would take them. with a genre
+    source order set they don't replace genres a ranked provider wrote (a
+    server ranks after every provider), and unified names apply here too"""
+    if genres_json is None:
+        return None
+    from core.library2.genre_source import genres_for_write
+    return genres_for_write(cursor, table, entity_id, _genre_owner(server_source), genres_json)
+
+
+def _unified(genres_json: Optional[str]) -> Optional[str]:
+    if genres_json is None:
+        return None
+    from core.library2.genre_source import unify, unify_on
+    return json.dumps(unify(json.loads(genres_json))) if unify_on() else genres_json
+
+
+def _has_genres_source(cursor, table: str) -> bool:
+    return any(r[1] == "genres_source"
+               for r in cursor.execute(f"PRAGMA table_info({table})").fetchall())
+
+
 def _held(cursor, entity_type: str, entity_id: int) -> bool:
     """#2046: a reviewed and locked row keeps its name, year, art and genres
     when an import lands on it. It is still mapped to the server, like any
@@ -122,6 +155,7 @@ def upsert_artist(cursor, *, server_source: str, server_id: str, name: str,
     if row is None:
         if not allow_create:
             return None
+        genres_json = _unified(genres_json)
         artist_id = int(cursor.execute(
             "INSERT INTO lib2_artists(name, name_key, sort_name, image_url, genres,"
             "                         server_source, server_id, monitored)"
@@ -129,6 +163,9 @@ def upsert_artist(cursor, *, server_source: str, server_id: str, name: str,
             (name, _name_key(name), name, image_url, genres_json,
              server_source, str(server_id)),
         ).lastrowid)
+        if genres_json is not None and _has_genres_source(cursor, "lib2_artists"):
+            cursor.execute("UPDATE lib2_artists SET genres_source=? WHERE id=?",
+                           (_genre_owner(server_source), artist_id))
         if is_media_server_source(server_source):
             upsert_mapping(cursor, "artist", artist_id, server_source, server_id)
         return artist_id
@@ -145,12 +182,15 @@ def upsert_artist(cursor, *, server_source: str, server_id: str, name: str,
         "ELSE COALESCE(NULLIF(?, ''), image_url) END"
     )
     # genres_locked: SoulSync's genre jobs settled these (upstream 8f97aafbb)
-    genres_set = ("genres=CASE WHEN COALESCE(genres_locked,0)=1 THEN genres "
-                  "WHEN genres IS NULL OR genres IN ('', '[]') "
-                  "THEN COALESCE(?, genres) ELSE genres END"
-                  if not overwrite else
-                  "genres=CASE WHEN COALESCE(genres_locked,0)=1 THEN genres "
-                  "ELSE COALESCE(?, genres) END")
+    genres_json = _server_genres(cursor, "lib2_artists", artist_id, server_source, genres_json)
+    takes = ("COALESCE(genres_locked,0)=0 AND ? IS NOT NULL"
+             + ("" if overwrite else " AND (genres IS NULL OR genres IN ('', '[]'))"))
+    genres_set = f"genres=CASE WHEN {takes} THEN ? ELSE genres END"
+    params = [genres_json, genres_json]
+    if _has_genres_source(cursor, "lib2_artists"):
+        # who wrote them, so the order can tell next time (#2487)
+        genres_set += f", genres_source=CASE WHEN {takes} THEN ? ELSE genres_source END"
+        params += [genres_json, _genre_owner(server_source)]
     cursor.execute(
         "UPDATE lib2_artists"
         "   SET name=?, name_key=?,"
@@ -158,7 +198,7 @@ def upsert_artist(cursor, *, server_source: str, server_id: str, name: str,
         f"       {genres_set},"
         "       server_source=?, server_id=?, updated_at=CURRENT_TIMESTAMP"
         " WHERE id=?",
-        (name, _name_key(name), image_url, genres_json, server_source,
+        (name, _name_key(name), image_url, *params, server_source,
          str(server_id), artist_id),
     )
     if is_media_server_source(server_source):
@@ -228,6 +268,47 @@ def resolve_track(cursor, server_source: str, server_id: Any) -> Optional[int]:
     return int(row[0]) if row else None
 
 
+_YEAR_TAIL = re.compile(r"\s*[\(\[]\s*(?:19|20)\d{2}\s*[\)\]]\s*$")
+
+
+def _edition_key(title: Any) -> str:
+    """an album title without its edition or year brackets: "X (10th
+    Anniversary Edition)" and "X (2010)" are both "x". a real subtitle,
+    live, disc or volume stays (wishlist.library_match's own rules)"""
+    from core.wishlist.library_match import _strip_metadata_annotations
+    text = _strip_metadata_annotations(str(title or ""))
+    text = _YEAR_TAIL.sub("", text)
+    return _name_key(text)
+
+
+def _edition_fallback(cursor, server_source: str, server_id: Any, artist_id: int, title: str):
+    """the server names the release another way than the catalogue (an
+    edition or a year in brackets, #2535). only when exactly one of the
+    artist's albums with files matches the title without them, and it isn't
+    already the copy of another album on this server: two editions the
+    server keeps apart never land on one row"""
+    key = _edition_key(title)
+    if not key:
+        return None
+    rows = cursor.execute(
+        "SELECT id, title FROM lib2_albums"
+        " WHERE primary_artist_id=?"
+        "   AND EXISTS (SELECT 1 FROM lib2_tracks t JOIN lib2_track_files f"
+        "                ON f.track_id=t.id WHERE t.album_id=lib2_albums.id"
+        "                  AND f.file_state='active' AND TRIM(f.path)<>'')",
+        (artist_id,),
+    ).fetchall()
+    hits = [r for r in rows if _edition_key(r[1]) == key]
+    if len(hits) != 1:
+        return None
+    taken = cursor.execute(
+        "SELECT 1 FROM lib2_media_server_mappings WHERE entity_type='album'"
+        " AND entity_id=? AND server_source=? AND server_id<>? LIMIT 1",
+        (int(hits[0][0]), server_source, str(server_id)),
+    ).fetchone()
+    return None if taken else (hits[0][0],)
+
+
 def upsert_album(cursor, *, server_source: str, server_id: str, artist_id: int,
                  title: str, year=None, image_url: Optional[str] = None,
                  genres_json: Optional[str] = None,
@@ -258,9 +339,12 @@ def upsert_album(cursor, *, server_source: str, server_id: str, artist_id: int,
             (artist_id, title),
         ).fetchall()
         row = candidates[0] if len(candidates) == 1 else None
+        if row is None and not candidates:
+            row = _edition_fallback(cursor, server_source, server_id, artist_id, title)
     if row is None:
         if not allow_create:
             return None
+        genres_json = _unified(genres_json)
         album_id = int(cursor.execute(
             "INSERT INTO lib2_albums(primary_artist_id, title, year, image_url,"
             "                        genres, track_count, duration, origin,"
@@ -269,6 +353,9 @@ def upsert_album(cursor, *, server_source: str, server_id: str, artist_id: int,
             (artist_id, title, year, image_url, genres_json, track_count, duration,
              server_source, str(server_id)),
         ).lastrowid)
+        if genres_json is not None and _has_genres_source(cursor, "lib2_albums"):
+            cursor.execute("UPDATE lib2_albums SET genres_source=? WHERE id=?",
+                           (_genre_owner(server_source), album_id))
     else:
         album_id = int(row[0])
         if not allow_create or _held(cursor, "album", album_id):
@@ -279,19 +366,25 @@ def upsert_album(cursor, *, server_source: str, server_id: str, artist_id: int,
                 (track_count, duration, album_id))
             upsert_mapping(cursor, "album", album_id, server_source, server_id)
             return album_id
+        genres_json = _server_genres(cursor, "lib2_albums", album_id, server_source, genres_json)
+        takes = "COALESCE(genres_locked,0)=0 AND ? IS NOT NULL"
+        genres_set = f"genres=CASE WHEN {takes} THEN ? ELSE genres END"
+        params = [genres_json, genres_json]
+        if _has_genres_source(cursor, "lib2_albums"):
+            genres_set += f", genres_source=CASE WHEN {takes} THEN ? ELSE genres_source END"
+            params += [genres_json, _genre_owner(server_source)]
         cursor.execute(
             "UPDATE lib2_albums"
             "   SET primary_artist_id=?, title=?, year=COALESCE(?, year),"
             "       image_url=CASE WHEN COALESCE(art_locked,0)=1 THEN image_url "
             "                      ELSE COALESCE(NULLIF(?, ''), image_url) END,"
-            "       genres=CASE WHEN COALESCE(genres_locked,0)=1 THEN genres "
-            "                   ELSE COALESCE(?, genres) END,"
+            f"       {genres_set},"
             "       track_count=COALESCE(?, track_count),"
             "       duration=COALESCE(?, duration),"
             "       origin='library', server_source=?, server_id=?,"
             "       updated_at=CURRENT_TIMESTAMP"
             " WHERE id=?",
-            (artist_id, title, year, image_url, genres_json, track_count, duration,
+            (artist_id, title, year, image_url, *params, track_count, duration,
              server_source, str(server_id), album_id),
         )
     if is_media_server_source(server_source):
@@ -362,6 +455,40 @@ def owned_track_by_file_twin(cursor, file_path: Any, file_size: Any, *,
     return tracks.pop() if len(tracks) == 1 else None
 
 
+def _dead_twin_track(cursor, album_id, title, track_number, disc_number, duration,
+                     file_path) -> Optional[tuple]:
+    """the one track of this album, title and number whose files are all
+    missing, for a file on this disk no record holds.
+
+    the server's id for a song can change with its path (a rename Navidrome
+    made a new id for). the old record was already confirmed missing, so
+    nothing above recognised the song, and the scan adopted the file as a
+    second track beside the dead one: a Dead File finding for a song that is
+    right there (Discord, Dec 17). the track that lost its file takes it
+    back instead (``follow_played_file``, once the mapping is written)."""
+    if not file_path or track_number is None or not os.path.isfile(str(file_path)):
+        return None
+    rows = cursor.execute(
+        "SELECT t.id FROM lib2_tracks t WHERE t.album_id=? AND LOWER(t.title)=LOWER(?)"
+        " AND t.track_number=? AND COALESCE(t.disc_number,1)=COALESCE(?,1)"
+        " AND (? IS NULL OR t.duration IS NULL OR ABS(t.duration-?)<=3000)"
+        " AND EXISTS (SELECT 1 FROM lib2_track_files f WHERE f.track_id=t.id"
+        "             AND f.file_state IN ('missing_suspected','missing_confirmed'))"
+        " AND NOT EXISTS (SELECT 1 FROM lib2_track_files f WHERE f.track_id=t.id"
+        "                 AND COALESCE(f.file_state,'active')='active' AND TRIM(f.path)<>'')"
+        " ORDER BY t.id LIMIT 2",
+        (album_id, title, track_number, disc_number, duration, duration)).fetchall()
+    if len(rows) != 1:
+        return None
+    from core.library2.track_files import path_spellings
+    forms = tuple(path_spellings(str(file_path))) or (str(file_path),)
+    if cursor.execute(
+            f"SELECT 1 FROM lib2_track_files WHERE path IN ({','.join('?' * len(forms))})"
+            " AND COALESCE(file_state,'active')<>'deleted' LIMIT 1", forms).fetchone():
+        return None
+    return (int(rows[0][0]),)
+
+
 def upsert_track(cursor, *, server_source: str, server_id: str, album_id: int,
                  artist_id: int, title: str, track_number=None, disc_number=None,
                  duration=None, track_artist: Optional[str] = None,
@@ -404,6 +531,9 @@ def upsert_track(cursor, *, server_source: str, server_id: str, album_id: int,
              track_number, track_number, disc_number),
         ).fetchall()
         row = candidates[0] if len(candidates) == 1 else None
+    if row is None and not allow_create:
+        row = _dead_twin_track(cursor, album_id, title, track_number, disc_number,
+                               duration, file_path)
     if row is None:
         if not allow_create:
             return None
@@ -441,6 +571,12 @@ def upsert_track(cursor, *, server_source: str, server_id: str, album_id: int,
         # Ownership may correct an existing row, never blank it: a caller that
         # does not know the disc (the importer never passes one) must not stamp
         # its default over the disc the catalogue already holds.
+        from core.library2.version_words import drops_version_qualifier
+        current = cursor.execute("SELECT title FROM lib2_tracks WHERE id=?", (track_id,)).fetchone()
+        if current and drops_version_qualifier(current[0], title):
+            # the server's title is the row's minus "(Instrumental)": the row
+            # keeps its own (#2549)
+            title = current[0]
         cursor.execute(
             "UPDATE lib2_tracks"
             "   SET album_id=?, title=?,"
@@ -477,9 +613,13 @@ def server_track_names(track_obj: Any) -> Dict[str, Any]:
     if not isinstance(data, dict):
         data = {}
     artists = data.get("Artists") or []
-    artist = (getattr(track_obj, "grandparentTitle", None) or data.get("AlbumArtist")
-              or data.get("albumArtist") or data.get("displayAlbumArtist")
-              or data.get("artist") or (artists[0] if artists else None))
+    # the last one is the song's own artist, which Plex names when it is not
+    # the album's: an album folder's name is nobody's (#2930)
+    from core.text.release_folder import artist_among
+    artist = artist_among(
+        getattr(track_obj, "grandparentTitle", None), data.get("AlbumArtist"), data.get("albumArtist"),
+        data.get("displayAlbumArtist"), data.get("artist"), artists[0] if artists else None,
+        getattr(track_obj, "originalTitle", None)) or None
     return {
         "name": getattr(track_obj, "title", None),
         "artist": artist,
@@ -516,6 +656,8 @@ def identity_from_folders(path: str, roots: Dict[str, int]) -> Dict[str, Any]:
     deep under a root: then there is no artist folder to trust."""
     import re
     from core.imports.filename import parse_filename_metadata
+    from core.imports.folder_artist import is_disc_folder
+    from core.text.release_folder import is_release_folder
     text = str(path or "")
     best = max((p for p in roots if text.startswith(p)), key=len, default=None)
     # no root claims it (a watched folder the roots table doesn't list): the
@@ -523,15 +665,19 @@ def identity_from_folders(path: str, roots: Dict[str, int]) -> Dict[str, Any]:
     # Artist/Album/file
     rest = text[len(best):] if best is not None else text
     parts = [x for x in re.split(r"[\\/]", rest) if x]
+    if len(parts) > 3 and is_disc_folder(parts[-2]):
+        del parts[-2]  # Artist/Album/Disc 1/file
     if best is None:
         parts = parts[-3:]
     if len(parts) < 3:
         return {}
     artist, album = parts[-3].strip(), parts[-2].strip()
+    if is_release_folder(artist):
+        return {}  # an album's folder, not an artist's (#2930)
     if album.lower().startswith(artist.lower() + " - "):
         album = album[len(artist) + 3:].strip()
     year = None
-    m = re.match(r"^\(?(\d{4})\)?\s+(.+)$", album)
+    m = re.match(r"^[\[(]?(\d{4})[\])]?(?:\s+-)?\s+(.+)$", album)
     if m:
         year, album = m.group(1), m.group(2).strip()
     meta = parse_filename_metadata(parts[-1])
@@ -576,6 +722,7 @@ def adopt_scanned_file(cursor, path: Optional[str], server_path: Optional[str],
         return False
     from core.library2.library_roots import load_roots
     from core.library2.autolink import link_download_into_library_v2
+    from core.text.release_folder import artist_among
     roots = load_roots(cursor)
     if os.path.isfile(path):
         # a file the server shares outside SoulSync's own folders is still
@@ -589,7 +736,8 @@ def adopt_scanned_file(cursor, path: Optional[str], server_path: Optional[str],
             logger.warning("%s scan left out %s: not playable audio (%s)",
                            server_source, path, tags["error"])
             return False
-        artist = tags.get("album_artist") or tags.get("artist")
+        # the album artist, unless an album folder's name was written there (#2930)
+        artist = artist_among(tags.get("album_artist"), tags.get("artist"))
         track_info = {"name": tags.get("title"), "artist": artist, "album": tags.get("album"),
                       "track_number": tags.get("track_number"),
                       "disc_number": tags.get("disc_number")} if artist and tags.get("title") else {}
@@ -676,8 +824,24 @@ def follow_played_file(cursor, server_source: str, server_id: str, path: Optiona
             " AND COALESCE(file_state,'active')<>'deleted' LIMIT 1", forms).fetchone():
         return False
     from core.library2.paths import resolve_lib2_path
-    if any(resolve_lib2_path(str(row[1])) for row in rows):
+    found = [(row, resolve_lib2_path(str(row[1]))) for row in rows]
+    if any(real and not _same_file(real, path) for _row, real in found):
         return False
+    from core.library2.path_drift import found_by_fallback
+    if any(real and not found_by_fallback(str(row[1]), real) for row, real in found):
+        # the record finds the file by its own album folder and name, through
+        # another mount or root: that is the catalogue's spelling, kept as is
+        return False
+    same = [row for row, real in found if real]
+    if same:
+        # the record finds the played file only by a fallback (a made-up or
+        # renamed path, Discord Dec 17): the record follows it, so the next
+        # lookup is the path itself. same record, so plays, ratings and
+        # playlists stay where they are
+        _repoint_record(cursor, int(same[0][0]), path, size, bitrate)
+        logger.info("%s scan: track %s's record now names the file the server plays, %s (was %s)",
+                    server_source, track_id, path, same[0][1])
+        return True
     cursor.executemany(
         "UPDATE lib2_track_files SET file_state='missing_confirmed', is_primary=0, primary_manual=0,"
         " missing_since=COALESCE(missing_since, CURRENT_TIMESTAMP), updated_at=CURRENT_TIMESTAMP"
@@ -698,6 +862,26 @@ def follow_played_file(cursor, server_source: str, server_id: str, path: Optiona
     logger.info("%s scan: track %s now has the file the server plays, %s (was %s)",
                 server_source, track_id, path, rows[0][1])
     return True
+
+
+def _same_file(a: str, b: str) -> bool:
+    try:
+        return os.path.samefile(a, b)
+    except OSError:
+        return os.path.normcase(os.path.abspath(a)) == os.path.normcase(os.path.abspath(b))
+
+
+def _repoint_record(cursor, file_id: int, path: str, size=None, bitrate=None) -> None:
+    """one record names ``path`` from now on, as a live file"""
+    from core.library2.track_files import set_file_state
+    cursor.execute(
+        "UPDATE lib2_track_files SET path=?, size=COALESCE(?,size), bitrate=COALESCE(?,bitrate),"
+        " missing_since=NULL, missing_scan_count=0, updated_at=CURRENT_TIMESTAMP WHERE id=?",
+        (path, size, bitrate, int(file_id)))
+    set_file_state(cursor, int(file_id), "active")
+    row = cursor.execute("SELECT track_id FROM lib2_track_files WHERE id=?", (int(file_id),)).fetchone()
+    if row and row[0] is not None:
+        elect_primary_file(cursor, int(row[0]))
 
 
 def _upsert_file(cursor, track_id: int, path: str, size, bitrate,

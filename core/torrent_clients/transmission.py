@@ -12,13 +12,15 @@ from __future__ import annotations
 
 import base64
 import threading
-from typing import List, Optional
+from typing import List, Optional, Tuple
 
 import requests as http_requests
 
 from core.settings import config_manager
 from core.async_utils import run_control
 from core.torrent_clients.base import TorrentStatus, normalize_client_url, tracker_host
+from core.torrent_clients.status_board import (
+    SharedClient, board_of, chunks, forget_torrent, shared_client)
 from utils.logging_config import get_logger
 
 logger = get_logger("torrent.transmission")
@@ -32,7 +34,7 @@ _TRANSMISSION_STATUS = {
     2: "queued",        # checking files
     3: "queued",        # queued to download
     4: "downloading",
-    5: "queued",        # queued to seed
+    5: "seeding",       # queued to seed: downloaded, waiting for a seed slot (#2513)
     6: "seeding",
 }
 
@@ -110,8 +112,16 @@ class TransmissionAdapter:
             config_manager.get('torrent_client.category', 'soulsync') or 'soulsync'
         ).strip() or 'soulsync'
         self._save_path = config_manager.get('torrent_client.save_path', '') or ''
+        # every adapter for this client shares one batched status read (#2527)
+        self._shared = shared_client('transmission', self._url, self._username, self._password)
         with self._session_id_lock:
             self._session_id = None
+
+    def _auth(self):
+        """where the session lives: the client's shared one (#2527), or this
+        adapter's own when it was built without __init__ (tests)"""
+        shared = getattr(self, '_shared', None)
+        return shared if isinstance(shared, SharedClient) else self
 
     def reload_settings(self) -> None:
         self._load_config()
@@ -140,8 +150,8 @@ class TransmissionAdapter:
         payload = {'method': method, 'arguments': arguments}
         for _attempt in range(2):
             try:
-                with self._session_id_lock:
-                    sid = self._session_id
+                with self._auth()._session_id_lock:
+                    sid = self._auth()._session_id
                 headers = {'Content-Type': 'application/json'}
                 if sid:
                     headers['X-Transmission-Session-Id'] = sid
@@ -155,8 +165,8 @@ class TransmissionAdapter:
                     if not new_sid:
                         logger.error("Transmission 409 with no X-Transmission-Session-Id header")
                         return None
-                    with self._session_id_lock:
-                        self._session_id = new_sid
+                    with self._auth()._session_id_lock:
+                        self._auth()._session_id = new_sid
                     continue
                 if not resp.ok:
                     logger.warning("Transmission RPC %s returned HTTP %s", method, resp.status_code)
@@ -236,6 +246,21 @@ class TransmissionAdapter:
             return None
         return str(torrent.get('hashString') or '') or None
 
+    async def list_files(self, torrent_id: str) -> Optional[List[str]]:
+        """every file of this torrent, as paths under its save folder
+        (its own top folder first, the way it sits on disk), or None when
+        the client can't say. how a finished torrent whose folder isn't
+        named like the torrent is still found (#2824)"""
+        return await run_control(self._list_files_sync, torrent_id)
+
+    def _list_files_sync(self, torrent_id: str) -> Optional[List[str]]:
+        data = self._rpc('torrent-get', {'ids': [torrent_id], 'fields': ['files']})
+        torrents = (data or {}).get('torrents') if isinstance(data, dict) else None
+        if not isinstance(torrents, list) or not torrents:
+            return None
+        return [str(f.get('name')) for f in (torrents[0].get('files') or [])
+                if isinstance(f, dict) and f.get('name')]
+
     async def set_wanted_files(self, torrent_id: str, keep: List[str], *,
                                only: bool = True) -> bool:
         """``only``: download just ``keep`` (the rest is skipped). Otherwise
@@ -274,16 +299,49 @@ class TransmissionAdapter:
         return await run_control(self._get_status_sync, torrent_id)
 
     def _get_status_sync(self, torrent_id: str) -> Optional[TorrentStatus]:
-        data = self._rpc('torrent-get', {
-            'ids': [torrent_id],
-            'fields': self._STATUS_FIELDS,
-        })
-        if not data or not data.get('torrents'):
-            return None
-        return self._parse_status(data['torrents'][0])
+        return board_of(self).get(torrent_id)
+
+    async def get_status_checked(self, torrent_id: str) -> Tuple[Optional[TorrentStatus], bool]:
+        return await run_control(self._get_status_checked_sync, torrent_id)
+
+    def _get_status_checked_sync(self, torrent_id: str) -> Tuple[Optional[TorrentStatus], bool]:
+        return board_of(self).query(torrent_id)
+
+    def _fetch_many_sync(self, ids: List[str]) -> Optional[List[TorrentStatus]]:
+        """One torrent-get for every watched hash (the board's fetch); None
+        when the daemon couldn't be read."""
+        out: List[TorrentStatus] = []
+        for part in chunks(ids, 200):
+            if not part:
+                continue
+            data = self._rpc('torrent-get', {'ids': part, 'fields': self._STATUS_FIELDS})
+            if not data:
+                return None
+            out.extend(self._parse_status(t) for t in data.get('torrents', []))
+        return out
 
     async def get_all(self) -> List[TorrentStatus]:
         return await run_control(self._get_all_sync)
+
+    def inventory(self):
+        """every folder transmission uses and every torrent's top-level
+        names from its file list, or None when any of it can't be read (#2502)"""
+        from core.torrent_clients.base import inventory_entry, top_name
+        data = self._rpc('torrent-get', {'fields': ['hashString', 'name', 'downloadDir', 'files', 'percentDone',
+                                                    'error']})
+        session = self._rpc('session-get', {})
+        if not isinstance(data, dict) or not isinstance(session, dict) or not isinstance(data.get('torrents'), list):
+            return None
+        paths = [session.get('download-dir') or '']
+        if session.get('incomplete-dir'):
+            paths.append(session['incomplete-dir'])
+        torrents = [inventory_entry(t.get('downloadDir'),
+                                    {t.get('name') or ''} | {top_name(f.get('name')) for f in t.get('files') or []},
+                                    complete=float(t.get('percentDone') or 0) >= 1.0, name=t.get('name') or '',
+                                    # 3 is a local error (files gone, disk); 1 and 2 are only tracker trouble
+                                    missing=t.get('error') == 3)
+                    for t in data['torrents']]
+        return {"paths": [p for p in paths if p], "torrents": torrents}
 
     def _get_all_sync(self) -> List[TorrentStatus]:
         data = self._rpc('torrent-get', {'fields': self._STATUS_FIELDS})
@@ -295,7 +353,7 @@ class TransmissionAdapter:
         'hashString', 'name', 'status', 'percentDone', 'totalSize',
         'downloadedEver', 'rateDownload', 'rateUpload', 'peersSendingToUs',
         'peersGettingFromUs', 'eta', 'downloadDir', 'errorString', 'labels',
-        'trackers',
+        'trackers', 'addedDate',
     ]
 
     def _parse_status(self, item: dict) -> TorrentStatus:
@@ -321,6 +379,8 @@ class TransmissionAdapter:
             category=_first_label(item.get('labels')),
             tracker=tracker_host(item.get('trackers')),
             paused=status_code == 0,
+            added_on=float(item['addedDate']) if isinstance(item.get('addedDate'), (int, float))
+            and item['addedDate'] > 0 else None,
         )
 
     async def remove(self, torrent_id: str, delete_files: bool = False) -> bool:
@@ -331,13 +391,16 @@ class TransmissionAdapter:
             'ids': [torrent_id],
             'delete-local-data': bool(delete_files),
         })
+        forget_torrent(self, torrent_id)   # out of the batched read (#2527)
         return data is not None
 
     async def pause(self, torrent_id: str) -> bool:
         return await run_control(self._pause_sync, torrent_id)
 
     def _pause_sync(self, torrent_id: str) -> bool:
-        return self._rpc('torrent-stop', {'ids': [torrent_id]}) is not None
+        ok = self._rpc('torrent-stop', {'ids': [torrent_id]}) is not None
+        forget_torrent(self, torrent_id)   # the next poll reads it paused, not the old snapshot
+        return ok
 
     async def resume(self, torrent_id: str) -> bool:
         return await run_control(self._resume_sync, torrent_id)

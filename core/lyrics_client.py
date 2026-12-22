@@ -391,6 +391,31 @@ class LyricsClient:
         return LyricsFetchResult(STATUS_ABSENT, error_kind='not_found',
                                  reason='LRCLib has no lyrics for this track')
 
+    def search_records(self, track_name: str, artist_name: str) -> tuple:
+        """``(every record LRClib finds, None)`` or ``(None, the failure)``:
+        for a caller that picks the fitting version itself."""
+        if not self.api:
+            return None, LyricsFetchResult(STATUS_UNKNOWN, error_kind='unavailable',
+                                           reason='LRCLib API not available')
+        records, failure = self._call_lrclib(
+            'Lyrics search',
+            lambda: self.api.search_lyrics(track_name=track_name, artist_name=artist_name))
+        if failure is not None and failure.status == STATUS_ABSENT:
+            return [], None
+        return records, failure
+
+    def exact_record(self, track_name: str, artist_name: str, album_name: str,
+                     duration_seconds: int) -> tuple:
+        """``(the record of exactly this release or None, the failure or None)``"""
+        record, failure = self._call_lrclib(
+            'Exact match',
+            lambda: self.api.get_lyrics(
+                track_name=track_name, artist_name=artist_name,
+                album_name=album_name, duration=duration_seconds))
+        if failure is not None and failure.status == STATUS_ABSENT:
+            return None, None
+        return record, failure
+
     def _fetch_remote_lyrics(self, track_name: str, artist_name: str,
                              album_name: str = None, duration_seconds: int = None):
         """Back-compat wrapper: the lyrics_data object or None.
@@ -524,9 +549,15 @@ class LyricsClient:
                 logger.debug(f"Lyrics fetch incomplete for {artist_name} - {track_name}: {fetch.reason}")
                 return False, fetch.reason
 
-            # No lyrics found (definitive): optional local Whisper fallback (#2427)
+            # No lyrics found (definitive): try additional online sources (if enabled),
+            # then optional local Whisper fallback (#2427) as the last resort.
             if fetch.status != STATUS_FOUND:
                 logger.debug(f"No lyrics found on LRClib for: {artist_name} - {track_name}")
+                cand = self._from_other_sources(
+                    track_name, artist_name, album_name, duration_seconds, max_wait_seconds,
+                    synced_only=False)
+                if cand is not None and self._write_candidate(audio_file_path, cand):
+                    return True, None
                 try:
                     from core import whisper_lyrics
                     from core.settings import config_manager
@@ -558,17 +589,31 @@ class LyricsClient:
                 logger.debug(f"No usable lyrics content for: {artist_name} - {track_name}")
                 return False, None
 
+            from core.metadata.common import get_config_manager
+            from core.metadata.lyrics_tags import write_lrc_sidecar
+            write_sidecar = get_config_manager().get("metadata_enhancement.lyrics_write_sidecar", True) is not False
+
             if synced:
-                # Synced lyrics have timestamps → valid .lrc format
-                with open(lrc_path, 'w', encoding='utf-8') as f:
-                    f.write(synced)
-                # Embed synced lyrics in audio tags
-                self._embed_lyrics(audio_file_path, synced)
+                # Synced lyrics have timestamps -> atomic .lrc sidecar when enabled
+                if write_sidecar:
+                    write_lrc_sidecar(audio_file_path, synced)
+                # Embed both plain (if given) and synced lyrics in audio tags
+                self._embed_lyrics(audio_file_path, synced, plain_text=plain)
                 logger.info(f"Created synced LRC + embedded: {os.path.basename(lrc_path)}")
             else:
-                # Plain lyrics only → write as .txt (not .lrc, which requires timestamps)
-                with open(txt_path, 'w', encoding='utf-8') as f:
-                    f.write(plain)
+                # LRClib has plain text only: another source you turned on may
+                # have it synced, so ask before settling for the .txt (#2756)
+                cand = self._from_other_sources(
+                    track_name, artist_name, album_name, duration_seconds, max_wait_seconds,
+                    synced_only=True)
+                if cand is not None and self._write_candidate(audio_file_path, cand, plain=plain):
+                    logger.info(f"Created synced LRC from {cand.source} (LRClib had plain only): "
+                                f"{os.path.basename(lrc_path)}")
+                    return True, None
+                # Plain lyrics only -> write as .txt (not .lrc, which requires timestamps)
+                if write_sidecar:
+                    with open(txt_path, 'w', encoding='utf-8') as f:
+                        f.write(plain)
                 # Still embed plain lyrics in audio tags (players can display unsynced lyrics)
                 self._embed_lyrics(audio_file_path, plain)
                 logger.info(f"Created plain lyrics .txt + embedded: {os.path.basename(txt_path)}")
@@ -582,40 +627,87 @@ class LyricsClient:
             return False, 'Lyrics fetch/write failed — see app log for details'
 
 
-    def _embed_lyrics(self, audio_file_path: str, lyrics_text: str):
-        """Embed lyrics directly into audio file tags."""
+    def _from_other_sources(self, track_name, artist_name, album_name, duration_seconds,
+                            max_wait_seconds, *, synced_only):
+        """the first lyrics from the other sources turned on, in their order
+        (synced only, when LRClib already gave plain text), or None. one
+        time limit for all of them, so the lookup's own limit still holds"""
+        import time as _time
         try:
-            from mutagen import File as MutagenFile
-            from mutagen.flac import FLAC
-            from mutagen.oggvorbis import OggVorbis
-            from mutagen.mp4 import MP4
-            from mutagen.id3 import ID3, USLT
+            from core import lyrics_providers
+            from core.settings import config_manager
+            src_cfg = lyrics_providers.get_lyrics_source_config(config_manager)
+            deadline = (_time.monotonic() + max_wait_seconds) if max_wait_seconds else None
+            for pid in src_cfg["order"]:
+                if pid == "lrclib" or not src_cfg["enabled"].get(pid, False):
+                    continue
+                left = None
+                if deadline is not None:
+                    left = deadline - _time.monotonic()
+                    if left <= 0:
+                        break
+                ms = lyrics_providers.fetch_lyrics_multi_source(
+                    track_name, artist_name, album=album_name, duration_seconds=duration_seconds,
+                    config_manager=config_manager, source_override=pid, max_wait_seconds=left,
+                )
+                cand = ms.candidate if ms.status == STATUS_FOUND else None
+                if cand is not None and (cand.synced or (not synced_only and cand.plain)):
+                    return cand
+        except Exception as exc:  # noqa: BLE001 - LRClib's own result still stands
+            logger.debug(f"Other lyrics sources skipped for {track_name}: {exc}")
+        return None
 
-            audio = MutagenFile(audio_file_path)
-            if audio is None:
-                return False
-
-            if audio.tags is None:
-                return False  # Don't create tags just for lyrics
-
-            if isinstance(audio.tags, ID3):
-                audio.tags.delall('USLT')
-                audio.tags.add(USLT(encoding=3, lang='eng', desc='', text=lyrics_text))
-                audio.save(v1=0, v2_version=4)
-            elif isinstance(audio, (FLAC, OggVorbis)) or type(audio).__name__ == 'OggOpus':
-                audio['lyrics'] = [lyrics_text]
-                if isinstance(audio, FLAC):
-                    audio.save(deleteid3=True)
-                else:
-                    audio.save()
-            elif isinstance(audio, MP4):
-                audio['\xa9lyr'] = [lyrics_text]
-                audio.save()
-            else:
-                return False
-
-            logger.debug(f"Embedded lyrics in: {os.path.basename(audio_file_path)}")
+    def _write_candidate(self, audio_file_path, cand, *, plain=None) -> bool:
+        """write another source's lyrics the way LRClib's are: sidecars only
+        when lyrics_write_sidecar is on (the fallback ignored it), synced as
+        .lrc (and its word timing as .elrc), else plain as .txt; embedded"""
+        from core.metadata.common import get_config_manager
+        from core.metadata.lyrics_tags import write_lrc_sidecar
+        write_sidecar = get_config_manager().get("metadata_enhancement.lyrics_write_sidecar", True) is not False
+        stem = os.path.splitext(audio_file_path)[0]
+        if cand.synced:
+            if write_sidecar:
+                write_lrc_sidecar(audio_file_path, cand.synced)
+                if cand.enhanced:
+                    with open(stem + '.elrc', 'w', encoding='utf-8') as f:
+                        f.write(cand.enhanced)
+            self._embed_lyrics(audio_file_path, cand.synced, plain_text=plain or cand.plain)
             return True
+        if cand.plain:
+            if write_sidecar:
+                with open(stem + '.txt', 'w', encoding='utf-8') as f:
+                    f.write(cand.plain)
+            self._embed_lyrics(audio_file_path, cand.plain)
+            return True
+        return False
+
+    def _embed_lyrics(self, audio_file_path: str, lyrics_text: str, *, plain_text: str = None):
+        """Embed lyrics directly into audio file tags using the shared atomic codec."""
+        try:
+            from core.metadata.common import get_config_manager
+            from core.metadata.lyrics_tags import is_synced_lrc, write_lyrics_to_file
+            synced_in_mp4 = bool(get_config_manager().get("metadata_enhancement.lyrics_synced_in_mp4", False))
+            if is_synced_lrc(lyrics_text):
+                res = write_lyrics_to_file(
+                    audio_file_path,
+                    plain=plain_text,
+                    synced=lyrics_text,
+                    embed=True,
+                    write_sidecar=False,
+                    synced_in_mp4=synced_in_mp4,
+                )
+            else:
+                res = write_lyrics_to_file(
+                    audio_file_path,
+                    plain=lyrics_text,
+                    embed=True,
+                    write_sidecar=False,
+                    synced_in_mp4=synced_in_mp4,
+                )
+            if res.get("success"):
+                logger.debug(f"Embedded lyrics in: {os.path.basename(audio_file_path)}")
+                return True
+            return False
         except Exception as e:
             logger.warning(f"Could not embed lyrics in {os.path.basename(audio_file_path)}: {e}")
             return False

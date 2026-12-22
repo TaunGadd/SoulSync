@@ -14,7 +14,7 @@ import api.seerr_compat as sc
 from core.seerr_compat import bridge as B
 from core.seerr_compat.remote import SeerrRemote, SeerrRemoteError, base_url
 from tests.test_seerr_compat import (BASE, JF_ADMIN, KEY, NEW_MOVIE, NEW_SHOW, OWNED_SHOW,  # noqa: F401
-                                     PROFILES, READ_RAW, Harness, client, h)
+                                     PROFILES, READ_RAW, Harness, client, h, WISHED_MOVIE)
 
 PLEX_KID = "plex-kid-77"
 
@@ -45,7 +45,7 @@ class FakeSeerr:
         self.calls.append(("get", rid))
         self._check("get")
         if rid not in self.requests:
-            raise SeerrRemoteError("seerr answered HTTP 404")
+            raise SeerrRemoteError("seerr answered HTTP 404", status=404)
         return self.requests[rid]
 
     def decide(self, rid, approve):
@@ -116,8 +116,14 @@ def link(client, rid):
 
 
 def add_movie_file(h, tmdb):
-    h.sql("INSERT INTO movies (server_source, server_id, tmdb_id, title, added_at) "
-          "VALUES ('jellyfin', ?, ?, 'Landed', '2026-06-01 10:00:00')", ("m%d" % tmdb, tmdb))
+    h.sql("INSERT INTO movies (server_source, server_id, tmdb_id, title, added_at, has_file) "
+          "VALUES ('jellyfin', ?, ?, 'Landed', '2026-06-01 10:00:00', 1)", ("m%d" % tmdb, tmdb))
+
+
+def add_movie_row_without_file(h, tmdb):
+    """a row the library kept after its file was deleted"""
+    h.sql("INSERT INTO movies (server_source, server_id, tmdb_id, title, added_at, has_file) "
+          "VALUES ('jellyfin', ?, ?, 'Gone', '2026-06-01 10:00:00', 0)", ("g%d" % tmdb, tmdb))
 
 
 # ---- in: a request from seerr -------------------------------------------------
@@ -266,7 +272,134 @@ def test_already_here_is_not_filed_again_and_seerr_hears_it_is_available(wired, 
     seerr.add(12, media_id=900, by={"plexUsername": "thibs_on_plex"})
     r = hook(wired, default_payload(12))
     assert r.status_code == 200 and r.get_json()["outcome"] == B.EXISTS
-    assert seerr.pushes() == [("media", 900, "available", False)]
+    # approved too: a request left pending has nothing here to answer it (#2922)
+    assert seerr.pushes() == [("approve", 12), ("media", 900, "available", False)]
+
+
+# ---- #2922: declined after it was wished for, then asked for again ---------------
+
+THIBS = {"plexUsername": "thibs_on_plex"}
+
+
+def wished(h):
+    """the asker's wishlist, without the movie the household starts with"""
+    return [w for w in h.wishlist(2) if w["tmdb_id"] != WISHED_MOVIE]
+
+
+def test_a_decline_takes_the_wish_back_and_a_new_request_starts_over_2922(wired, h, seerr):
+    seerr.add(1973, by=THIBS)
+    assert hook(wired, default_payload(1973)).status_code == 201
+    assert [w["tmdb_id"] for w in wished(h)] == [NEW_MOVIE]
+    h.sql("UPDATE video_wishlist SET search_attempts=6 WHERE tmdb_id=?", (NEW_MOVIE,))
+    seerr.requests[1973]["status"] = 3
+    r = hook(wired, default_payload(1973, "MEDIA_DECLINED"))
+    assert r.get_json()["outcome"] == B.GONE
+    assert wished(h) == []
+
+    seerr.add(1974, by=THIBS)
+    r = hook(wired, default_payload(1974))
+    assert r.status_code == 201, r.data
+    assert link(wired, 1974)["outcome"] == B.ADDED
+    assert [w["tmdb_id"] for w in wished(h)] == [NEW_MOVIE]
+    assert ("approve", 1974) in seerr.pushes()
+
+
+@pytest.mark.parametrize("why", ["older wish", "downloading", "asked twice"])
+def test_a_decline_leaves_what_the_request_did_not_make_2922(wired, h, seerr, why):
+    seerr.add(20, by=THIBS)
+    hook(wired, default_payload(20))
+    h.db.add_movie_to_wishlist(NEW_MOVIE, "Theirs", profile_id=1)
+    if why == "older wish":
+        h.sql("UPDATE video_wishlist SET date_added='2020-01-01 00:00:00' WHERE profile_id=2")
+    elif why == "downloading":
+        h.sql("UPDATE video_wishlist SET status='downloading' WHERE profile_id=2")
+    else:
+        seerr.add(21, by=THIBS)
+        assert hook(wired, default_payload(21)).get_json()["outcome"] == B.EXISTS
+    hook(wired, default_payload(20, "MEDIA_DECLINED"))
+    assert [w["tmdb_id"] for w in wished(h)] == [NEW_MOVIE]
+    assert [w["tmdb_id"] for w in h.wishlist(1)] == [NEW_MOVIE]
+
+
+def test_a_decline_never_takes_another_profiles_wish_2922(wired, h, seerr):
+    seerr.add(22, by=THIBS)
+    hook(wired, default_payload(22))
+    h.db.add_movie_to_wishlist(NEW_MOVIE, "Theirs", profile_id=1)
+    hook(wired, default_payload(22, "MEDIA_DECLINED"))
+    assert wished(h) == []
+    assert [w["tmdb_id"] for w in h.wishlist(1)] == [NEW_MOVIE]
+
+
+def test_a_request_for_a_title_on_its_way_is_approved_not_left_pending_2922(wired, h, seerr):
+    h.db.add_movie_to_wishlist(NEW_MOVIE, "Theirs", profile_id=2)
+    seerr.add(23, by=THIBS)
+    r = hook(wired, default_payload(23))
+    assert r.get_json()["outcome"] == B.EXISTS
+    assert seerr.pushes() == [("approve", 23)]
+    assert link(wired, 23)["profile_id"] == 2
+
+
+def test_a_second_request_waits_for_the_first_ones_answer_2922(wired, h, seerr):
+    for srid in (24, 25):
+        seerr.add(srid, by={"plexId": PLEX_KID})
+        hook(wired, default_payload(srid))
+    first, second = link(wired, 24), link(wired, 25)
+    assert second["outcome"] == B.WAITING
+    assert second["soulsync_request_id"] == first["soulsync_request_id"]
+    assert seerr.pushes() == []
+    # one of the two declined in seerr: the other still asks
+    hook(wired, default_payload(24, "MEDIA_DECLINED"))
+    assert h.db.get_video_request(first["soulsync_request_id"])["status"] == "pending"
+    h.db.claim_video_requests("movie", NEW_MOVIE, resolved_by=1)
+    wired.bridge.sync()
+    assert seerr.pushes() == [("approve", 25)]
+
+
+def _stuck(wired, h, seerr, srid):
+    """a link as it was left before: exists, still pending, nothing said"""
+    seerr.add(srid, by=THIBS)
+    assert wired.bridge.links.claim(srid, "movie", NEW_MOVIE, "MEDIA_PENDING")
+    wired.bridge.links.update(srid, outcome=B.EXISTS, seerr_status=1)
+
+
+def test_a_request_stuck_from_before_is_approved_while_its_title_is_coming_2922(wired, h, seerr):
+    h.db.add_movie_to_wishlist(NEW_MOVIE, "Theirs", profile_id=2)
+    _stuck(wired, h, seerr, 26)
+    assert wired.bridge.refile_stranded() == 0
+    wired.bridge.sync()
+    assert seerr.pushes() == [("approve", 26)]
+
+
+def test_a_request_stuck_with_nothing_behind_it_is_filed_again_2922(wired, h, seerr):
+    _stuck(wired, h, seerr, 27)
+    wired.bridge.sync()
+    assert seerr.pushes() == []                 # nothing on its way: not approved for nothing
+    assert wired.bridge.refile_stranded() == 1
+    assert link(wired, 27)["outcome"] == B.ADDED
+    assert [w["tmdb_id"] for w in wished(h)] == [NEW_MOVIE]
+    assert seerr.pushes() == [("approve", 27)]
+    assert wired.bridge.refile_stranded() == 0
+
+
+def test_a_stuck_request_seerr_deleted_or_answered_is_let_go_2922(wired, h, seerr):
+    _stuck(wired, h, seerr, 29)
+    del seerr.requests[29]
+    assert wired.bridge.refile_stranded() == 0
+    assert link(wired, 29)["outcome"] == B.GONE
+    _stuck(wired, h, seerr, 30)
+    seerr.requests[30]["status"] = 3
+    assert wired.bridge.refile_stranded() == 0
+    assert link(wired, 30)["seerr_status"] == 3 and wished(h) == []
+
+
+def test_a_declined_show_takes_its_episodes_and_follow_back_2922(wired, h, seerr):
+    seerr.add(31, media_type="tv", tmdb=NEW_SHOW, seasons=[1], by=THIBS)
+    r = hook(wired, default_payload(31, media_type="tv", tmdb=NEW_SHOW, seasons="1"))
+    assert r.status_code == 201, r.data
+    h.db.add_episodes_to_wishlist(NEW_SHOW, "Show", [{"season_number": 9, "episode_number": 1}], profile_id=2)
+    hook(wired, default_payload(31, "MEDIA_DECLINED", media_type="tv", tmdb=NEW_SHOW))
+    assert [w["season_number"] for w in wished(h)] == [9]        # a season it didn't ask for
+    assert h.db.watchlist_states("show", profile_id=2) == {}
 
 
 def test_a_push_that_fails_is_tried_again_and_only_once_after(wired, h, seerr):
@@ -314,7 +447,7 @@ def test_no_seerr_url_files_from_the_webhook_alone_and_still_dedupes(wired, h, s
     wired.state["remote"] = None
     r = hook(wired, default_payload(20, media_type="tv", tmdb=OWNED_SHOW, username="thibs", seasons="2"))
     assert r.status_code == 201, r.data
-    eps = [(w["season_number"], w["episode_number"]) for w in h.wishlist(2) if w["kind"] == "episode"]
+    eps = [(w["season_number"], w["episode_number"]) for w in wished(h) if w["kind"] == "episode"]
     assert eps == [(2, 1), (2, 2)]
     assert hook(wired, default_payload(20, media_type="tv", tmdb=OWNED_SHOW)).get_json()["duplicate"]
     # nobody named: X-Api-User acts, like a plain request
@@ -459,3 +592,153 @@ def test_video_events_start_a_sync_only_when_seerr_is_set(monkeypatch):
     sc.on_video_event("video_request_approved")       # one already running: runs again after
     assert len(started) == 1 and sc._sync_state["again"] is True
     monkeypatch.setitem(sc._sync_state, "again", False)
+
+
+# ---- #2516: available means a file, and an available seerr undid is said again ----
+
+def test_a_movie_row_without_its_file_is_not_available_in_seerr(wired, h, seerr):
+    add_movie_row_without_file(h, NEW_MOVIE)
+    seerr.add(31, media_id=3100, by={"plexUsername": "thibs_on_plex"})
+    hook(wired, default_payload(31))
+    wired.bridge.sync()
+    assert ("media", 3100, "available", False) not in seerr.pushes()
+    add_movie_file(h, NEW_MOVIE)
+    wired.bridge.sync()
+    assert seerr.pushes()[-1] == ("media", 3100, "available", False)
+
+
+def test_an_available_seerr_undid_is_said_again_once_per_round(wired, h, seerr):
+    seerr.add(32, media_id=3200, by={"plexUsername": "thibs_on_plex"})
+    hook(wired, default_payload(32))
+    add_movie_file(h, NEW_MOVIE)
+    wired.bridge.sync()
+    assert seerr.pushes()[-1] == ("media", 3200, "available", False)
+    told = len(seerr.pushes())
+
+    assert link(wired, 32)["told_available_at"]          # when it was first told
+
+    # seerr still has it: nothing to say
+    seerr.requests[32]["media"]["status"] = B.SEERR_MEDIA_AVAILABLE
+    assert wired.bridge.verify() == 0
+    assert len(seerr.pushes()) == told
+
+    # seerr's own availability sync undid it (media server hadn't scanned yet)
+    seerr.requests[32]["media"]["status"] = 3
+    assert wired.bridge.verify() == 0                   # checked moments ago: waits (kept in the link)
+    h.sql("UPDATE seerr_request_links SET checked_at=datetime('now', '-7 hours') "
+          "WHERE seerr_request_id=32")
+    assert wired.bridge.verify() == 1
+    assert seerr.pushes()[-1] == ("media", 3200, "available", False)
+
+
+def test_the_check_window_counts_from_the_first_telling_not_the_last_write(wired, h, seerr):
+    seerr.add(34, media_id=3400, by={"plexUsername": "thibs_on_plex"})
+    hook(wired, default_payload(34))
+    add_movie_file(h, NEW_MOVIE)
+    wired.bridge.sync()
+    seerr.requests[34]["media"]["status"] = 3
+    # told 15 days ago, written to just now: outside the window
+    h.sql("UPDATE seerr_request_links SET told_available_at=datetime('now', '-15 days'), "
+          "updated_at=CURRENT_TIMESTAMP WHERE seerr_request_id=34")
+    assert wired.bridge.verify() == 0
+
+
+def test_the_check_stops_at_the_first_request_seerr_does_not_answer(wired, h, seerr):
+    for rid, tmdb in ((35, NEW_MOVIE), (36, NEW_MOVIE + 1)):
+        seerr.add(rid, media_id=rid * 100, tmdb=tmdb, by={"plexUsername": "thibs_on_plex"})
+        hook(wired, default_payload(rid, tmdb=tmdb))
+        add_movie_file(h, tmdb)
+    wired.bridge.sync()
+    seerr.fail.add("get")
+    gets = len([c for c in seerr.calls if c[0] == "get"])
+    assert wired.bridge.verify() == 0
+    assert len([c for c in seerr.calls if c[0] == "get"]) == gets + 1     # one try, then stop
+
+
+def test_a_4k_request_needs_a_4k_file(wired, h, seerr):
+    mid = h.sql("INSERT INTO movies (server_source, server_id, tmdb_id, title, added_at, has_file) "
+                "VALUES ('jellyfin', 'k1', 7007, 'Four', '2026-06-01 10:00:00', 1)")
+    h.sql("INSERT INTO media_files (movie_id, relative_path, size_bytes, resolution) "
+          "VALUES (?, '/four.mkv', 5, '1080p')", (mid,))
+    assert wired.bridge._movie_has_file(7007) is True
+    assert wired.bridge._movie_has_file(7007, four_k=True) is False
+    h.sql("INSERT INTO media_files (movie_id, relative_path, size_bytes, resolution) "
+          "VALUES (?, '/four-uhd.mkv', 5, '4k')", (mid,))           # plex's name for it
+    assert wired.bridge._movie_has_file(7007, four_k=True) is True
+
+
+def test_a_deleted_seerr_request_closes_and_the_rest_are_still_checked(wired, h, seerr):
+    for rid, tmdb in ((37, NEW_MOVIE), (38, NEW_MOVIE + 2)):
+        seerr.add(rid, media_id=rid * 100, tmdb=tmdb, by={"plexUsername": "thibs_on_plex"})
+        hook(wired, default_payload(rid, tmdb=tmdb))
+        add_movie_file(h, tmdb)
+    wired.bridge.sync()
+    # 38 is the newest told, so it's read first: seerr deleted it
+    h.sql("UPDATE seerr_request_links SET told_available_at=datetime('now', '-1 hours') "
+          "WHERE seerr_request_id=37")
+    del seerr.requests[38]
+    seerr.requests[37]["media"]["status"] = 3
+    assert wired.bridge.verify() == 1                    # 37 still checked and said again
+    assert link(wired, 38)["outcome"] == B.GONE          # 38 closed, never read again
+    assert seerr.pushes()[-1] == ("media", 3700, "available", False)
+
+
+def test_a_link_from_before_the_stamp_starts_its_window_once(wired, h, seerr):
+    seerr.add(39, media_id=3900, by={"plexUsername": "thibs_on_plex"})
+    hook(wired, default_payload(39))
+    add_movie_file(h, NEW_MOVIE)
+    wired.bridge.sync()
+    seerr.requests[39]["media"]["status"] = 3
+    # told 20 days ago by a version that kept no stamp
+    h.sql("UPDATE seerr_request_links SET told_available_at=NULL, checked_at=NULL, "
+          "updated_at=datetime('now', '-20 days') WHERE seerr_request_id=39")
+    assert wired.bridge.verify() == 0                    # the back-fill puts it outside the window
+    assert link(wired, 39)["told_available_at"]
+    # a write later (any update) doesn't bring it back
+    wired.bridge.links.update(39, requester="x")
+    assert wired.bridge.verify() == 0
+
+
+def test_nothing_is_said_again_when_soulsync_lost_the_file_too(wired, h, seerr):
+    seerr.add(33, media_id=3300, by={"plexUsername": "thibs_on_plex"})
+    hook(wired, default_payload(33))
+    add_movie_file(h, NEW_MOVIE)
+    wired.bridge.sync()
+    told = len(seerr.pushes())
+    h.sql("UPDATE movies SET has_file=0 WHERE tmdb_id=?", (NEW_MOVIE,))
+    seerr.requests[33]["media"]["status"] = 1
+    assert wired.bridge.verify() == 0
+    assert len(seerr.pushes()) == told
+
+
+def test_the_status_round_syncs_and_checks_only_with_seerr_set(wired, h, seerr, monkeypatch):
+    calls = []
+    monkeypatch.setattr(wired.bridge, "sync", lambda only=None: calls.append("sync") or 0)
+    monkeypatch.setattr(wired.bridge, "verify", lambda: calls.append("verify") or 0)
+    monkeypatch.setattr(sc, "enabled", lambda: True)
+    monkeypatch.setattr(sc, "seerr_remote", lambda: seerr)
+    sc.status_tick()
+    assert calls == ["sync", "verify"]
+    monkeypatch.setattr(sc, "seerr_remote", lambda: None)
+    sc.status_tick()
+    assert calls == ["sync", "verify"]
+
+
+def test_a_re_request_after_a_seerr_decline_is_filed_not_answered_exists(wired, h, seerr):
+    """#2922: a request that goes straight onto the wishlist is not withdrawn
+    when seerr declines it, so the next request for the same title is refused
+    with 409 "already exists" and answered as EXISTS. seerr keeps that new
+    request pending, so soulsync owes it a request of its own."""
+    seerr.add(11, tmdb=NEW_MOVIE, by={"username": "Thibs"})
+    first = hook(wired, default_payload(11, username="Thibs"))
+    assert first.status_code in (200, 201), first.get_json()
+    assert [w for w in h.wishlist(2) if w["tmdb_id"] == NEW_MOVIE], "the request should be on the wishlist"
+
+    declined = hook(wired, default_payload(11, "MEDIA_DECLINED", username="Thibs"))
+    assert declined.get_json()["outcome"] == B.GONE
+
+    seerr.add(12, tmdb=NEW_MOVIE, by={"username": "Thibs"})
+    again = hook(wired, default_payload(12, username="Thibs"))
+    body = again.get_json()
+    assert again.status_code in (200, 201), body
+    assert body.get("outcome") != B.EXISTS, body

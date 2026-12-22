@@ -145,17 +145,24 @@ def get_dashboard_tile_pictures():
     because the counts mostly arrive over the socket. Read-only."""
     try:
         from core.dashboard_tiles import (
-            watched_faces, watchlist_facts, wished_sleeves, wishlist_facts)
+            read_wishes, watched_faces, watchlist_facts, wished_sleeves, wishlist_facts)
         database = get_database()
         profile_id = get_current_profile_id()
+        # one read of the wishlist for both its tiles, and only what they
+        # show: on a big wishlist it is the slow part (#2613, #2816)
+        try:
+            wished, newest = read_wishes(database, profile_id)
+        except Exception as e:  # noqa: BLE001 - the tiles show nothing, as before
+            logger.debug("dashboard tiles: wishlist unavailable: %s", e)
+            wished, newest = [], []
         return jsonify({
             "success": True,
             "faces": watched_faces(database, profile_id),
-            "sleeves": wished_sleeves(database, profile_id),
+            "sleeves": wished_sleeves(database, profile_id, tracks=newest),
             # what each count is made of, and the newest thing in it
             "facts": {
                 "watchlist": watchlist_facts(database, profile_id),
-                "wishlist": wishlist_facts(database, profile_id),
+                "wishlist": wishlist_facts(database, profile_id, tracks=wished, recent=newest),
             },
         })
     except Exception as e:
@@ -556,6 +563,9 @@ def export_library_artists():
             """)
             cols = [d[0] for d in cur.description]
             rows = [dict(zip(cols, r, strict=False)) for r in cur.fetchall()]
+            # hardening #1: an artist the profile's rules hide isn't exported
+            from core.profile_visibility import filter_rows
+            rows = filter_rows("artist", rows, id_key="id")
 
             counts = {}
             if include_contents:

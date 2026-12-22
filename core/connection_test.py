@@ -107,6 +107,22 @@ def run_service_test(service, test_config):
                          return True, f"{fallback_name} connection successful! (Spotify not configured)"
             else:
                  return False, "Music service authentication failed. Check credentials and complete OAuth flow in browser if prompted."
+        elif service == "tidal_download":
+            # the download source (#2616): its own oauth session in the
+            # orchestrator, not the metadata client's api keys. tested on its
+            # own, so another source in hybrid mode can't answer for it
+            if download_orchestrator is None:
+                return False, "Download orchestrator failed to initialize. Check server logs for startup errors."
+            tidal_dl = download_orchestrator.client("tidal") if hasattr(download_orchestrator, 'client') else None
+            if tidal_dl is None:
+                return False, "The Tidal download source isn't loaded. Check server logs for startup errors."
+            try:
+                import tidalapi as _tidalapi  # noqa: F401
+            except ImportError:
+                return False, "Tidal downloads need the tidalapi package, which isn't installed."
+            if not tidal_dl.is_authenticated():
+                return False, "Tidal isn't signed in for downloads. Press Authenticate and finish the sign in on Tidal's page."
+            return True, "Tidal download source signed in. Downloads will use this session."
         elif service == "tidal":
             temp_client = TidalClient()
             if temp_client.is_authenticated():
@@ -446,6 +462,23 @@ def run_service_test(service, test_config):
                 return False, f"Prowlarr returned HTTP {resp.status_code}"
             except Exception as e:
                 return False, f"Prowlarr connection error: {str(e)}"
+        elif service == "jackett":
+            # #2860: the same call a search makes, so a pass means searches work
+            from core.jackett_client import JackettClient, clear_cache
+            from core.prowlarr_client import ProwlarrSearchError
+            client = JackettClient()
+            if not client.is_configured():
+                return False, "Jackett URL and API key are required."
+            clear_cache()
+            try:
+                count = len(client.indexers_with_slugs())
+            except ProwlarrSearchError as e:
+                return False, str(e)
+            except Exception as e:  # noqa: BLE001 - reported to the person
+                return False, f"Jackett connection error: {str(e)}"
+            if not count:
+                return True, "Connected to Jackett, but it has no indexers set up yet"
+            return True, f"Connected to Jackett: {count} indexer{'s' if count != 1 else ''}"
         elif service == "lidarr" or service == "lidarr_download":
             url = config_manager.get('lidarr_download.url', '')
             api_key = config_manager.get('lidarr_download.api_key', '')
@@ -465,6 +498,10 @@ def run_service_test(service, test_config):
             # the seerr in front of soulsync (#2324)
             from api.seerr_compat import test_seerr
             return test_seerr()
+        elif service == "readmeabook":
+            # readmeabook's audiobook requests (#2592)
+            from api.readmeabook import test_readmeabook
+            return test_readmeabook()
         elif service == "itunes":
             # Public API — just confirm we can reach it with a cheap search
             try:

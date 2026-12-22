@@ -8,12 +8,14 @@ import { resumeFrom } from '../-engine/resume';
 import { remaining, runtime, shortDate } from '../-lib/format';
 import { backdropSet, stillSet, WIDE_SIZES } from '../-lib/images';
 import { episodeItems } from '../-lib/play-items';
+import { playSearch, usePlayOnArrival } from '../-lib/play-on-arrival';
 import { backdropUrl, fraction, posterUrl } from '../-lib/rails';
 import { rankVersions, resolutionLabel } from '../-lib/video';
 import { progressLookupQuery, showDetailQuery, showFilesQuery } from '../-player.api';
 import { ChaptersRow } from '../-ui/chapters-row';
 import { Comments } from '../-ui/comments';
 import { MoreButton } from '../-ui/context-menu';
+import { CopyButton } from '../-ui/copy-button';
 import { DetailLayout, InfoPanel, Section } from '../-ui/detail';
 import { Art, Badge, Hero, PlayerLink, ResumePlay, VerdictBadge, styles as s } from '../-ui/kit';
 import { NotFound, NotPartOfProfile } from '../-ui/not-part';
@@ -27,6 +29,8 @@ import { Facts } from '../-ui/video-facts';
 import { CastRow, VersionPicker } from '../-ui/video-parts';
 
 export const Route = createFileRoute('/player/tv/$showId_/episode/$episodeId')({
+  // ?play=1: the manager's Play button (#2525)
+  validateSearch: playSearch,
   component: EpisodePage,
 });
 
@@ -35,6 +39,7 @@ function EpisodePage() {
   const params = Route.useParams();
   const showId = Number(params.showId);
   const episodeId = Number(params.episodeId);
+  const { play: playNow } = Route.useSearch();
 
   const detail = useQuery({
     ...showDetailQuery(showId),
@@ -89,6 +94,17 @@ function EpisodePage() {
   });
 
   const [selectedFileId, setSelectedFileId] = useState<number | undefined>(undefined);
+  const arrivalOwned = !!located && located.entry.ep.owned !== false;
+  usePlayOnArrival(
+    playNow,
+    show && arrivalOwned
+      ? () => {
+          const queue = episodeItems(show, show.seasons ?? [], episodeId);
+          if (queue.length) playItems(queue, 0);
+        }
+      : undefined,
+    !sections.video || detail.isError || (!!show && !arrivalOwned),
+  );
 
   if (!sections.video) return <NotPartOfProfile what="Movies and TV" />;
   if (detail.isLoading)
@@ -184,6 +200,14 @@ function EpisodePage() {
               }
               why="This episode isn't in your library yet."
             />
+            {owned ? (
+              <CopyButton
+                key={ep.id}
+                kind="episode"
+                id={String(ep.id)}
+                title={`${show.title} · ${ep.title || code}`}
+              />
+            ) : null}
             <RateButton
               kind="episode"
               id={String(ep.id)}
@@ -221,6 +245,7 @@ function EpisodePage() {
                 kind: 'episode',
                 page: true,
                 id: String(ep.id),
+                watched: ep.watched ? true : undefined,
                 title: `${show.title} · ${ep.title ?? 'Episode'}`,
                 owned,
                 download: owned ? { type: 'episode', id: String(ep.id) } : null,

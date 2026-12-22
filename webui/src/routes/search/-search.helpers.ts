@@ -8,6 +8,8 @@
 
 import type { UserPlaylistTrack } from '@/features/playlists/user-playlists';
 
+import { t as i18nT } from '@/i18n';
+
 import type {
   EnhancedSearchResponse,
   SearchAlbum,
@@ -17,7 +19,7 @@ import type {
 } from './-search.types';
 
 import { EXPERIMENTAL_SOURCES, SOURCE_LABELS, SOURCE_ORDER } from './-search.types';
-import { ALL_SOURCES, ALL_SOURCES_LABEL } from './-search.unified';
+import { ALL_SOURCES, allSourcesLabel } from './-search.unified';
 
 /** The shortest query that is allowed to fire. Below this the dropdown hides. */
 export const MIN_QUERY_LENGTH = 2;
@@ -83,10 +85,11 @@ export const MBID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f
 
 /** a pasted link, one token, no spaces. the lookup endpoint says if it knows the site */
 export const LINK_RE = /^https?:\/\/\S+$/i;
+export const SPOTIFY_URI_RE = /^spotify:(track|album|artist|playlist):[A-Za-z0-9]+$/i;
 
 export function isIdLookupQuery(query: string): boolean {
   const trimmed = query.trim();
-  return MBID_RE.test(trimmed) || LINK_RE.test(trimmed);
+  return MBID_RE.test(trimmed) || LINK_RE.test(trimmed) || SPOTIFY_URI_RE.test(trimmed);
 }
 
 export function shouldSearch(query: string): boolean {
@@ -112,7 +115,7 @@ export function pickerSource(source: string | undefined | null): string {
 }
 
 export function sourceLabel(source: string): string {
-  if (source === ALL_SOURCES) return ALL_SOURCES_LABEL;
+  if (source === ALL_SOURCES) return allSourcesLabel();
   return SOURCE_LABELS[source]?.text ?? source;
 }
 
@@ -210,7 +213,11 @@ export function fallbackFor(requested: string, data: EnhancedSearchResponse): st
 }
 
 export function fallbackBannerText(requested: string, served: string): string {
-  return `${sourceLabel(requested)} unavailable — showing ${sourceLabel(served)}.`;
+  return i18nT('search.helpers.fallbackBanner', {
+    defaultValue: '{{requested}} unavailable — showing {{served}}.',
+    requested: sourceLabel(requested),
+    served: sourceLabel(served),
+  });
 }
 
 /**
@@ -319,7 +326,9 @@ export function formatVideoDuration(seconds: number | undefined | null): string 
  * already says Library or names the source.
  */
 export function artistMetaLine(inLibrary: boolean): string {
-  return inLibrary ? 'In Your Library' : 'Artist';
+  return inLibrary
+    ? i18nT('search.helpers.inYourLibrary', { defaultValue: 'In Your Library' })
+    : i18nT('search.helpers.artist', { defaultValue: 'Artist' });
 }
 
 /** A track's display line — `artist • album`, skipping whichever is missing. */
@@ -359,14 +368,22 @@ export function trackMetaLine(track: SearchTrack): string {
  */
 export function albumMetaLine(album: SearchAlbum, { withKind = false } = {}): string {
   const year = album.release_date ? album.release_date.slice(0, 4) : '';
-  const tracks = album.total_tracks ? `${album.total_tracks} tracks` : '';
+  const tracks = album.total_tracks
+    ? i18nT('search.helpers.trackCount', {
+        defaultValue: '{{total}} tracks',
+        total: album.total_tracks,
+        // count drives the i18next plural suffix; ru forms read {{total}}
+        count: album.total_tracks,
+      })
+    : '';
   const kind = withKind ? singleKind(album) : '';
   return [album.artist, kind || year || tracks, kind ? year : ''].filter(Boolean).join(' • ');
 }
 
 function singleKind(album: SearchAlbum): string {
-  if (album.album_type === 'single') return 'Single';
-  if (album.album_type === 'ep') return 'EP';
+  if (album.album_type === 'single')
+    return i18nT('search.helpers.single', { defaultValue: 'Single' });
+  if (album.album_type === 'ep') return i18nT('search.helpers.ep', { defaultValue: 'EP' });
   return '';
 }
 
@@ -438,9 +455,19 @@ function trimZero(value: number): string {
 
 /** the quiet line under a found artist. deezer calls them fans */
 export function foundArtistLine(artist: SearchArtist): string {
-  if (!artist.followers) return 'Artist';
-  const noun = artist.source === 'deezer' ? 'fans' : 'followers';
-  return `${compactCount(artist.followers)} ${noun}`;
+  if (!artist.followers) return i18nT('search.helpers.artist', { defaultValue: 'Artist' });
+  const formatted = compactCount(artist.followers);
+  if (artist.source === 'deezer')
+    return i18nT('search.helpers.foundArtistFans', {
+      defaultValue: '{{formatted}} fans',
+      formatted,
+      count: artist.followers,
+    });
+  return i18nT('search.helpers.foundArtistFollowers', {
+    defaultValue: '{{formatted}} followers',
+    formatted,
+    count: artist.followers,
+  });
 }
 
 const EDITORIAL_RE = /\b(deezer|spotify|tidal|apple music|qobuz)\b/i;
@@ -550,7 +577,9 @@ export function labelDetailPath(labelId: string | number, name?: string | null):
 /** A label's display line — `type • area`, or a plain fallback. */
 export function labelMetaLine(label: { type?: string; area?: string }): string {
   const parts = [label.type, label.area].filter(Boolean);
-  return parts.length ? parts.join(' • ') : 'Record label';
+  return parts.length
+    ? parts.join(' • ')
+    : i18nT('search.helpers.recordLabel', { defaultValue: 'Record label' });
 }
 
 /**

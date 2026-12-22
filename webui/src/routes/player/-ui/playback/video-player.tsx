@@ -15,9 +15,10 @@
 import { useQueryClient } from '@tanstack/react-query';
 import { useCallback, useEffect, useRef, useState } from 'react';
 
+import { visiting } from '@/platform/share-visit';
+
 import type { PlayerState } from '../../-engine/engine';
 
-import { converting } from '../../-engine/describe';
 import { current, nextIndex } from '../../-engine/queue';
 import { clock } from '../../-engine/timeline';
 import { NextIcon, PauseIcon, PlayIcon } from '../icons';
@@ -55,6 +56,7 @@ import {
   setActiveWatchPartyId,
 } from './party-reactions';
 import s from './playback.module.css';
+import { QualityBadgeRow } from './quality-badges';
 import { ResumeChip, StartOverButton } from './resume';
 import { SeekBar } from './seek-bar';
 import { SkipButton } from './skip-button';
@@ -176,7 +178,12 @@ function FullPlayer({ state, onLeave }: { state: PlayerState; onLeave: () => voi
         m: () => engine.setMuted(!v.muted),
         n: () => engine.next(),
         i: () => setStats((v) => !v),
-        e: () => (setChaptersOpen(false), setEpisodes((v) => !v)),
+        e: () => {
+          setChaptersOpen(false);
+          // a shared link's episodes are the page behind the video
+          if (visiting()) onLeave();
+          else setEpisodes((v) => !v);
+        },
         h: () => {
           if (v.chapters.length < 2) return;
           setEpisodes(false);
@@ -272,24 +279,19 @@ function FullPlayer({ state, onLeave }: { state: PlayerState; onLeave: () => voi
           <span className={s.fullTitle}>{item.title}</span>
           {item.subtitle ? <span className={s.fullSub}>{item.subtitle}</span> : null}
         </div>
-        {state.transcode ? (
-          <span className={s.convertBadge} title={converting(state)}>
-            Converted
-            {state.transcode.quality && state.transcode.quality !== 'original'
-              ? ` · ${state.transcode.quality}`
-              : ''}
-          </span>
-        ) : null}
-        <ReportIssueButton
-          entityType={item.type}
-          entityId={item.id}
-          title={item.title}
-          subtitle={item.subtitle}
-          positionSec={state.position}
-          part={item.part}
-          iconOnly
-          className={s.ctl}
-        />
+        <QualityBadgeRow state={state} />
+        {visiting() ? null : (
+          <ReportIssueButton
+            entityType={item.type}
+            entityId={item.id}
+            title={item.title}
+            subtitle={item.subtitle}
+            positionSec={state.position}
+            part={item.part}
+            iconOnly
+            className={s.ctl}
+          />
+        )}
         <button
           type="button"
           className={s.ctl}
@@ -401,7 +403,8 @@ function FullPlayer({ state, onLeave }: { state: PlayerState; onLeave: () => voi
                 onClick={() => {
                   setFinding(false);
                   setChaptersOpen(false);
-                  setEpisodes((v) => !v);
+                  if (visiting()) onLeave();
+                  else setEpisodes((v) => !v);
                 }}
                 data-nav
               >
@@ -432,12 +435,12 @@ function FullPlayer({ state, onLeave }: { state: PlayerState; onLeave: () => voi
                 <SendMomentButton item={item} className={s.ctl} />
               </>
             ) : null}
-            <MarkButton item={item} />
+            {visiting() ? null : <MarkButton item={item} />}
             <AudioMenu state={state} />
             <SubtitleMenu
               state={state}
               onFind={
-                item.type === 'movie' || item.type === 'episode'
+                (item.type === 'movie' || item.type === 'episode') && !visiting()
                   ? () => {
                       setEpisodes(false);
                       setFinding(true);

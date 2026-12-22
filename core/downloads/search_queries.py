@@ -10,13 +10,28 @@ from __future__ import annotations
 import re
 from typing import Any, List
 
+# a word starting with "-" is a word to EXCLUDE on Soulseek: slskd moved the
+# title's "-MIKU" to the end and found nothing, while the same search without
+# the dash found the song (#2885). a lone " - " between words stays
+_EXCLUDED_WORD = re.compile(r'(?<!\S)-+(?=\S)')
+
+
+def strip_exclusion_dashes(query: str) -> str:
+    """``query`` without the leading dashes that would turn a title word
+    into one Soulseek leaves out."""
+    return re.sub(r'\s{2,}', ' ', _EXCLUDED_WORD.sub('', query or '')).strip()
+
 
 def automatic_search_queries(matching_engine: Any, track: Any) -> List[str]:
     """The matching engine's smart queries, then the legacy fallbacks: the
     title with the artist's first word, the bare title and the title without
     brackets, the last two only when distinctive enough to broadcast."""
+    from core.matching_engine import _collapse_spaced_characters
+
     artist_name = track.artists[0] if track.artists else None
-    track_name = track.name
+    # the fallbacks take a spaced title collapsed too, like the engine's own
+    # queries: spaced, slskd refuses it (#2352, #2758)
+    track_name = _collapse_spaced_characters(track.name) or track.name
 
     queries = list(matching_engine.generate_download_queries(track))
     if artist_name:
@@ -49,6 +64,7 @@ def automatic_search_queries(matching_engine: Any, track: Any) -> List[str]:
     # sources and preserves the hybrid source order.
     unique, seen = [], set()
     for query in queries:
+        query = strip_exclusion_dashes(query)
         if query and query.lower() not in seen:
             unique.append(query)
             seen.add(query.lower())

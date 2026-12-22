@@ -264,6 +264,37 @@ def _watchlisted(ctx: Ctx, kind: str, ids: Iterable[int]) -> Dict[int, Set[int]]
                     f"SELECT profile_id, item_id FROM player_watchlist WHERE item_type = ? "
                     f"AND item_id IN ({_marks(len(chunk))})", [kind, *chunk]):
                 out.setdefault(int(pid), set()).add(int(iid))
+        # a title saved before the library had it is on the list by its tmdb
+        # id (#2845): it arriving is just what that list was waiting for
+        lib_of = {f"tmdb:{t}": lib for lib, t in _tmdb_ids(ctx, kind, wanted).items()}
+        for chunk in _chunks(list(lib_of)):
+            for pid, iid in conn.execute(
+                    f"SELECT profile_id, item_id FROM player_watchlist WHERE item_type = ? "
+                    f"AND item_id IN ({_marks(len(chunk))})", [kind, *chunk]):
+                out.setdefault(int(pid), set()).add(int(lib_of[iid]))
+    return out
+
+
+def _tmdb_ids(ctx: Ctx, kind: str, ids: List[str]) -> Dict[int, int]:
+    """{library id: tmdb id} for movies or shows. none when unreadable"""
+    if ctx.vdb is None or not ids:
+        return {}
+    table = "movies" if kind == "movie" else "shows"
+    out: Dict[int, int] = {}
+    try:
+        conn = ctx.vdb._get_connection()
+        try:
+            for chunk in _chunks(ids):
+                for lib, tmdb in conn.execute(
+                        f"SELECT id, tmdb_id FROM {table} WHERE id IN ({_marks(len(chunk))}) "
+                        "AND tmdb_id IS NOT NULL", [int(i) for i in chunk]):
+                    if tmdb:
+                        out[int(lib)] = int(tmdb)
+        finally:
+            conn.close()
+    except Exception:  # noqa: BLE001 - the library-id matches still go out
+        logger.debug("watchlist tmdb match skipped", exc_info=True)
+        return {}
     return out
 
 
@@ -547,17 +578,26 @@ def _premieres_soon(ctx: Ctx, out: Dict[str, int]) -> None:
 def _leaving_soon(ctx: Ctx, out: Dict[str, int], findings: Optional[List[Dict[str, Any]]] = None) -> None:
     if ctx.vdb is None or not ctx.wanting("leaving_soon"):
         return
+    dated: Dict[tuple, float] = {}      # the Leaving Soon list (#2503): when each leaves
     if findings is None:
         if not _due(ctx.pdb, "leaving_soon", EVERY_6H, ctx.now):
             return
+        findings = []
         try:
             from core.video.repair import shelf_life
-            if not shelf_life._config(ctx.vdb).get("enabled"):
-                return
-            findings = shelf_life._cleanup_findings(ctx.vdb)
-        except Exception:  # noqa: BLE001 - no shelf life here: nothing leaving
+            if shelf_life._config(ctx.vdb).get("enabled"):
+                findings = shelf_life._cleanup_findings(ctx.vdb)
+        except Exception:  # noqa: BLE001 - no shelf life here: nothing from it
             logger.debug("notify: shelf life unreadable", exc_info=True)
-            return
+        try:
+            from core.video import leaving_soon
+            if leaving_soon.is_enabled(ctx.vdb):
+                for p in leaving_soon.pending_rows(ctx.vdb):
+                    findings.append({"details": {"kind": p["kind"], "item_id": p["item_id"],
+                                                 "title": p["title"]}})
+                    dated[(p["kind"], int(p["item_id"]))] = float(p["leaves_at"])
+        except Exception:  # noqa: BLE001 - no list here: nothing from it
+            logger.debug("notify: leaving soon unreadable", exc_info=True)
     titles = []
     for f in findings or []:
         d = f.get("details") or {}
@@ -578,10 +618,20 @@ def _leaving_soon(ctx: Ctx, out: Dict[str, int], findings: Optional[List[Dict[st
             if not mine or iid not in ctx.allow(p, kind, [iid]):
                 continue
             link = f"/player/movies/{iid}" if kind == "movie" else f"/player/tv/{iid}"
+            when = dated.get((kind, iid))
+            if when:
+                day = _dt.datetime.fromtimestamp(when).strftime("%b %d").replace(" 0", " ")
+                head, body = (f"{name} leaves on {day}",
+                              "It's on the Leaving Soon list. Finish it before then, and it stays.")
+            else:
+                head, body = (f"{name} may be leaving soon",
+                              "It's on the list to make room on the server. Finish it while you can.")
             _sent(out, "leaving_soon", N.deliver(
-                ctx.pdb, pid, "leaving_soon", f"{name} may be leaving soon",
-                "It's on the list to make room on the server. Finish it while you can.",
-                image=_poster(kind, iid), link=link, group_key=f"leaving:{kind}:{iid}", prefs=prefs, now=ctx.now))
+                ctx.pdb, pid, "leaving_soon", head, body,
+                image=_poster(kind, iid), link=link,
+                # a dated one is keyed by its date: a new date (a rule turned
+                # to deleting starts a fresh grace) is told again
+                group_key=f"leaving:{kind}:{iid}" + (f":{int(when)}" if when else ""), prefs=prefs, now=ctx.now))
 
 
 # ── new music ────────────────────────────────────────────────────────────

@@ -14,6 +14,7 @@ import { useLayoutEffect, useRef, useState } from 'react';
 import type { ToolsMedia } from '../-tools.media';
 
 import { setToolsMedia, ToolsMediaContext } from '../-tools.media';
+import { DownloadCleanupCard } from './download-cleanup';
 import { FileLocationsCard } from './file-locations-card';
 import {
   BlacklistCard,
@@ -22,9 +23,13 @@ import {
   ManualLibraryMatchCard,
   MetadataCacheCard,
 } from './launcher-cards';
+import { LeavingSoonCard } from './leaving-soon';
 import { MaintenanceHero } from './maintenance-hero';
+import { PathMovesCard } from './path-moves-card';
+import { RemovedFoldersCard } from './removed-folders-card';
 import { DbUpdaterCard, DuplicateCleanerCard, ReconcileIdsCard } from './scanning-cards';
 import { BackupManagerCard, MediaScanCard, MetadataUpdaterCard } from './server-cards';
+import { ServerCompareCard } from './server-compare-card';
 import { TagFillsCard } from './tag-fills-card';
 import { ToolsSection } from './tool-card';
 import {
@@ -205,10 +210,12 @@ function ToolsPageBody({ media, isAdmin }: { media: ToolsMedia; isAdmin: boolean
                   </ToolsSection>
                   <ToolsSection
                     title="Management"
-                    blurb="Backups of the video database, and file names that follow your templates."
+                    blurb="Backups of the video database, file names that follow your templates, and what leaves the server."
                   >
                     <VideoBackupsCard />
                     <VideoMassRenameCard />
+                    <LeavingSoonCard />
+                    <DownloadCleanupCard />
                   </ToolsSection>
                 </>
               ) : null}
@@ -248,6 +255,9 @@ function MusicToolSections({ isAdmin }: { isAdmin: boolean }) {
         <DuplicateCleanerCard />
         <MediaScanCard />
         <FileLocationsCard />
+        <RemovedFoldersCard />
+        <PathMovesCard />
+        <ServerCompareCard />
       </ToolsSection>
 
       <ToolsSection

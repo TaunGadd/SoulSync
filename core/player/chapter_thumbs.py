@@ -544,14 +544,23 @@ class ChapterThumbWorker:
 
     # lifecycle
     def start(self) -> None:
-        if self._thread is not None:
+        if self._thread is not None and self._thread.is_alive():
             return
         self._stop.clear()
         self._thread = threading.Thread(target=self._loop, name="chapter-thumbs", daemon=True)
         self._thread.start()
 
-    def stop(self) -> None:
+    def stop(self, timeout: float = 5.0) -> None:
+        """the loop ends after the picture it's on (#2783: the video side
+        went off). start() runs it again."""
         self._stop.set()
+        t = self._thread
+        if t is not None and t.is_alive() and t is not threading.current_thread():
+            t.join(timeout)
+
+    @property
+    def running(self) -> bool:
+        return bool(self._thread is not None and self._thread.is_alive())
 
     def pause(self) -> None:
         self.paused = True
@@ -560,7 +569,9 @@ class ChapterThumbWorker:
         self.paused = False
 
     def _interrupted(self) -> bool:
-        return self._stop.is_set() or self.paused or bool(self._busy())
+        from core.video import background_gate
+        # background_gate: nobody uses video and an admin paused it (#2523)
+        return self._stop.is_set() or self.paused or bool(self._busy()) or background_gate.paused()
 
     def _loop(self) -> None:
         while not self._stop.is_set():
@@ -574,6 +585,11 @@ class ChapterThumbWorker:
     def run_pass(self, limit: Optional[int] = None) -> bool:
         """one walk over the library. True when it got to the end (nothing
         left to do), False when it stopped for something more important"""
+        from core.video import background_gate
+        if background_gate.paused():
+            # nobody uses video and an admin paused it (#2523)
+            self.status.update(state="paused", waiting_for=None)
+            return False
         ffmpeg = self._ffmpeg()
         if not ffmpeg:
             self.status.update(state="no ffmpeg")
@@ -663,7 +679,7 @@ def _default_probe(ffmpeg: str, path: str) -> Dict[str, Any]:
 
 def _can_tonemap(ffmpeg: str) -> bool:
     from core.player import transcode
-    return transcode.has_filter(ffmpeg, "zscale") and transcode.has_filter(ffmpeg, "tonemap")
+    return transcode.can_tonemap(ffmpeg)
 
 
 _worker: Optional[ChapterThumbWorker] = None
@@ -679,5 +695,14 @@ def ensure_started(db_provider: Callable[[], Any]) -> ChapterThumbWorker:
     with _lock:
         if _worker is None:
             _worker = ChapterThumbWorker(db_provider)
+        from core import sides
+        if not sides.is_off("video"):   # nothing runs for an off side (#2783)
             _worker.start()
         return _worker
+
+
+def stop() -> None:
+    """stop the worker if it runs (#2783)."""
+    w = _worker
+    if w is not None:
+        w.stop()

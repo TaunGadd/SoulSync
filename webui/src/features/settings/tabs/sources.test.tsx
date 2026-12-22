@@ -126,6 +126,7 @@ describe('the order, read back', () => {
       'torrent',
       'usenet',
       'lidarr',
+      'friend',
     ]);
     // no on/off switch per source: a source is on by being in the order
     expect(widget().querySelector('input[type="checkbox"]')).toBeNull();
@@ -183,12 +184,23 @@ describe('the order, read back', () => {
     expect(row('usenet').textContent).toContain('Usenet client URL is required.');
   });
 
+  it('friend servers never end up the only source', async () => {
+    model.load({ download_source: { mode: 'hybrid', hybrid_order: ['soulseek', 'friend'] } });
+    view();
+    await act(() => model.loadChain());
+    menu('Soulseek', /Stop using/);
+    expect(shell.showToast).toHaveBeenCalledWith(expect.stringContaining('of your own'), 'info');
+    expect(rows()).toEqual(['soulseek', 'friend']);
+    menu('Friend servers', /Stop using/);
+    expect(rows()).toEqual(['soulseek']);
+  });
+
   it('video and audiobooks have their own order and their own words', async () => {
     view();
     act(() => model.switchChain('video'));
     await waitFor(() => expect(rows()).toEqual(['usenet']));
     expect(row('usenet').textContent).toContain('The only source for video');
-    expect(pool()).toEqual(['soulseek', 'torrent', 'extto']);
+    expect(pool()).toEqual(['soulseek', 'torrent', 'extto', 'friend']);
     // External has no settings and no test here, as before
     expect(within(poolRow('extto')).queryByRole('button', { name: /settings/i })).toBeNull();
     act(() => model.switchChain('audiobooks'));
@@ -196,10 +208,12 @@ describe('the order, read back', () => {
     expect(row('torrent').textContent).toContain('Asked after Usenet');
     // the kind switch is a tablist over the order
     const tabs = within(document.getElementById('dlchain-tabs')!).getAllByRole('tab');
+    // music, video, audiobooks, games: audiobooks is open
     expect(tabs.map((tab) => tab.getAttribute('aria-selected'))).toEqual([
       'false',
       'false',
       'true',
+      'false',
     ]);
     expect(tabs[0].getAttribute('aria-controls')).toBe('dlchain-panel');
   });

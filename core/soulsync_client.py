@@ -15,6 +15,7 @@ from datetime import datetime
 from typing import Any, Callable, Dict, List, Optional, Set
 
 from core.text.normalize import artist_name_key
+from core.text.release_folder import artist_among, names_a_release
 from utils.logging_config import get_logger
 
 logger = get_logger("soulsync_client")
@@ -362,8 +363,15 @@ class SoulSyncClient(MediaServerBase):
             # prevent, just inflicted by SoulSync on itself instead of by Plex.
             # Also skips the usual hidden clutter (.Trash, .DS_Store dirs, …),
             # none of which is ever a music library.
-            _dirs[:] = [d for d in _dirs if not d.startswith('.')]
+            # a library move's copy and old folder (core/library_rules.py)
+            # are skipped by their ending too
+            _dirs[:] = [d for d in _dirs if not d.startswith('.')
+                        and not d.lower().endswith(('.soulsync-moving', '.soulsync-old'))]
             for filename in files:
+                # a dotfile is never a library track: soulsync's own work
+                # files (.name.ssync-tmp.flac) and the system's ._ junk
+                if filename.startswith('.'):
+                    continue
                 ext = os.path.splitext(filename)[1].lower()
                 if ext not in AUDIO_EXTENSIONS:
                     continue
@@ -402,7 +410,7 @@ class SoulSyncClient(MediaServerBase):
                 self._emit_progress(
                     f"Building library: {index:,} of {len(file_entries):,} files...")
             # Prefer album artist, fall back to track artist, then folder name
-            artist_name = tags['album_artist'] or tags['artist']
+            artist_name = artist_among(tags['album_artist'], tags['artist'])
             if not artist_name:
                 # Try to extract from folder structure (Transfer/Artist/Album/track)
                 rel = os.path.relpath(file_path, self._transfer_path).replace('\\', '/')
@@ -412,6 +420,10 @@ class SoulSyncClient(MediaServerBase):
                 elif len(parts) >= 2:
                     artist_name = parts[0]
                 else:
+                    artist_name = 'Unknown Artist'
+                if names_a_release(artist_name):
+                    # an album folder at the root, or inside one: whose it is
+                    # nobody said (#2930)
                     artist_name = 'Unknown Artist'
 
             album_name = tags['album']

@@ -53,9 +53,10 @@ def fingerprint(path: str) -> Optional[Tuple[float, str]]:
     except Exception as e:  # noqa: BLE001 - let chromaprint decide
         logger.debug("channel check failed for %s: %s", path, e)
     try:
-        import core.acoustid_client  # noqa: F401 - finds or fetches fpcalc
         import acoustid
-        seconds, fp = acoustid.fingerprint_file(path)
+
+        from core.acoustid_client import out_of_process  # finds or fetches fpcalc
+        seconds, fp = acoustid.fingerprint_file(path, force_fpcalc=out_of_process())
     except Exception as e:  # noqa: BLE001
         logger.debug("fingerprint failed for %s: %s", path, e)
         return None
@@ -153,9 +154,11 @@ def run_round(connect: Callable[[], Any], cfg=None, *,
             early = confidence.judge(row, tags or {}, measured, check_length=bool(measured))
             if not early.ok:
                 if early.reason in _FINAL_REASONS:
-                    store.record(conn, KIND, store.file_subject(row['file_id']),
-                                 common.mbid(row['mbid']), store.SKIPPED,
-                                 detail=early.reason, track_id=row['track_id'])
+                    # committed now: the rest of the loop fingerprints files,
+                    # seconds each, and must not hold the write lock (#2628)
+                    store.record_now(conn, KIND, store.file_subject(row['file_id']),
+                                     common.mbid(row['mbid']), store.SKIPPED,
+                                     detail=early.reason, track_id=row['track_id'])
                     skipped += 1
                 continue
             fp = fingerprint_fn(path)

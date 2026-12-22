@@ -111,22 +111,39 @@ function SongRow({
   onDelete,
 }: RowProps) {
   const navigate = useNavigate({ from: '/library' });
-  const openArtist = () =>
-    void navigate({
-      to: '/artist-detail/$source/$id',
-      params: { source: 'library', id: String(song.artist_id) },
-    });
-  // the album opens over the list, and back on it returns here
+  const artistId = Number(song.artist_id);
   const albumId = Number(song.album_id);
   const prefsQuery = useQuery(libraryV2UiPreferencesQueryOptions());
+  const artistHeader = prefsQuery.data?.artist_page?.header ?? 'rich';
+  const artistSearch = <T extends Record<string, unknown>>(previous: T) => ({
+    ...previous,
+    artist: artistId,
+    album: undefined,
+    releases: 'library' as const,
+    releaseView: undefined,
+    header: artistHeader,
+  });
+  const openArtist = () =>
+    artistId
+      ? void navigate({ search: (previous) => artistSearch(previous) })
+      : void navigate({
+          to: '/artist-detail/$source/$id',
+          params: { source: 'library', id: String(song.artist_id) },
+        });
   const quality = formatQuality(song, qualityParts(prefsQuery.data));
   const playable = Boolean(song.file_path);
 
   // the row plays; while songs are ticked it ticks instead, the way a
-  // selection works everywhere else. its own buttons and links do their thing
+  // selection works everywhere else. an unowned catalogue hit opens its album
+  // so you can wishlist or search for it. its own buttons and links do their thing
   const activate = (event: { shiftKey: boolean }) => {
-    if (selecting) onToggleSelect(event);
-    else if (playable) onPlay();
+    if (selecting) {
+      if (playable) onToggleSelect(event);
+    } else if (playable) {
+      onPlay();
+    } else if (albumId) {
+      void navigate({ search: (previous) => ({ ...previous, album: albumId }) });
+    }
   };
   const fromControl = (target: EventTarget) =>
     (target as HTMLElement).closest('button, a, input, [role="button"], [role="menu"]') !== null;
@@ -137,6 +154,7 @@ function SongRow({
       data-song-id={song.id}
       data-selected={selected || undefined}
       data-playing={nowPlaying.here || undefined}
+      data-unowned={!playable || undefined}
       tabIndex={0}
       aria-label={`${song.title} by ${song.artist_name}`}
       onClick={(e: MouseEvent) => {
@@ -147,23 +165,25 @@ function SongRow({
         if (e.key === 'Enter') {
           e.preventDefault();
           activate(e);
-        } else if (e.key === ' ') {
+        } else if (e.key === ' ' && playable) {
           e.preventDefault();
           onToggleSelect(e);
         }
       }}
     >
-      <input
-        type="checkbox"
-        className={styles.check}
-        checked={selected}
-        aria-label={`Select ${song.title}`}
-        onChange={() => undefined}
-        onClick={(e) => {
-          e.stopPropagation();
-          onToggleSelect(e);
-        }}
-      />
+      {playable ? (
+        <input
+          type="checkbox"
+          className={styles.check}
+          checked={selected}
+          aria-label={`Select ${song.title}`}
+          onChange={() => undefined}
+          onClick={(e) => {
+            e.stopPropagation();
+            onToggleSelect(e);
+          }}
+        />
+      ) : null}
       <button
         type="button"
         className={styles.art}
@@ -210,7 +230,18 @@ function SongRow({
           ) : null}
         </div>
         <div className={styles.meta}>
-          <Marked text={song.artist_name} query={query} />
+          {artistId ? (
+            <Link
+              className={styles.artist}
+              from="/library"
+              to="/library"
+              search={(previous) => artistSearch(previous)}
+            >
+              <Marked text={song.artist_name} query={query} />
+            </Link>
+          ) : (
+            <Marked text={song.artist_name} query={query} />
+          )}
           <span className={styles.dot}>·</span>
           <Link
             className={styles.album}
@@ -231,6 +262,17 @@ function SongRow({
       {quality.label ? (
         <span className={styles.quality} title={quality.title}>
           {quality.label}
+        </span>
+      ) : !playable ? (
+        <span
+          className={`${styles.status}${song.wishlisted ? ` ${styles.statusWishlisted}` : ''}`}
+          title={
+            song.wishlisted
+              ? 'On your wishlist, not downloaded yet'
+              : 'In your library catalogue, not downloaded yet'
+          }
+        >
+          {song.wishlisted ? 'Wishlisted' : 'Not downloaded'}
         </span>
       ) : (
         <span />
@@ -276,7 +318,7 @@ function SongRow({
             ...(song.copies > 1
               ? [{ key: 'copies', label: `Compare ${song.copies} copies`, onSelect: onCompare }]
               : []),
-            ...(isAdmin
+            ...(isAdmin && playable
               ? [
                   {
                     key: 'delete',
@@ -365,7 +407,9 @@ export function LibrarySongList({
   const nowPlaying = useNowPlaying();
   const [selected, setSelected] = useState<ReadonlySet<string>>(() => new Set());
   const [knownById, setKnownById] = useState<ReadonlyMap<string, LibrarySong>>(() => new Map());
-  const [anchor, setAnchor] = useState<number | null>(null);
+  // #2548: the anchor is a song id, found in the list at click time. an index
+  // goes stale when the scroll window drops or adds a page above it
+  const [anchor, setAnchor] = useState<string | null>(null);
   const [likes, setLikes] = useState<ReadonlyMap<string, boolean>>(() => new Map());
   const [deleting, setDeleting] = useState<{
     ids: string[];
@@ -414,9 +458,13 @@ export function LibrarySongList({
     setSelected((prev) => {
       const next = new Set(prev);
       const id = String(songs[index].id);
-      if (shiftKey && anchor !== null) {
-        const [from, to] = anchor < index ? [anchor, index] : [index, anchor];
-        for (let i = from; i <= to; i += 1) next.add(String(songs[i].id));
+      const at = anchor === null ? -1 : songs.findIndex((s) => String(s.id) === anchor);
+      if (shiftKey && at >= 0) {
+        const [from, to] = at < index ? [at, index] : [index, at];
+        // a range never takes an unowned search hit: no file, nothing to delete
+        for (let i = from; i <= to; i += 1) {
+          if (songs[i].file_path) next.add(String(songs[i].id));
+        }
       } else if (next.has(id)) {
         next.delete(id);
       } else {
@@ -424,10 +472,11 @@ export function LibrarySongList({
       }
       return next;
     });
-    setAnchor(index);
+    setAnchor(String(songs[index].id));
   };
 
-  const allOnPageSelected = songs.length > 0 && songs.every((s) => selected.has(String(s.id)));
+  const owned = songs.filter((s) => s.file_path);
+  const allOnPageSelected = owned.length > 0 && owned.every((s) => selected.has(String(s.id)));
 
   const togglePage = () => {
     setKnownById((prev) => {
@@ -438,9 +487,9 @@ export function LibrarySongList({
     setSelected((prev) => {
       const next = new Set(prev);
       if (allOnPageSelected) {
-        for (const s of songs) next.delete(String(s.id));
+        for (const s of owned) next.delete(String(s.id));
       } else {
-        for (const s of songs) next.add(String(s.id));
+        for (const s of owned) next.add(String(s.id));
       }
       return next;
     });
@@ -579,7 +628,7 @@ export function LibrarySongList({
         <div className={styles.selectionBar} role="toolbar" aria-label="Selected songs">
           <span className={styles.selectionCount}>{selected.size.toLocaleString()} selected</span>
           <button type="button" className={styles.barBtn} onClick={togglePage}>
-            {allOnPageSelected ? 'Deselect page' : 'Select page'}
+            {allOnPageSelected ? 'Deselect shown' : 'Select shown'}
           </button>
           {search && totalCount && selected.size < totalCount ? (
             <button

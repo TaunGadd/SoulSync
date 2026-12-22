@@ -112,6 +112,7 @@ class ConfigManager:
         'soundcloud_download.oauth_token',
         'lidarr_download.api_key',
         'prowlarr.api_key',
+        'jackett.api_key',
         'torrent_client.password',
         'usenet_client.api_key',
         'usenet_client.password',
@@ -140,11 +141,15 @@ class ConfigManager:
         'security.oidc_client_secret',
         # the seerr in front of soulsync (#2324)
         'seerr_compat.seerr_api_key',
+        # readmeabook's api token (#2592)
+        'readmeabook.api_token',
         # give back (#2335): the person's musicbrainz tokens, the pkce
         # verifier of a link in progress, a self-registered app's secret
         'giveback.musicbrainz_auth',
         'giveback.musicbrainz_pending',
         'giveback.musicbrainz_client_secret',
+        # AI lyrics translation (OpenAI-compatible / Ollama)
+        'lyrics_ai.api_key',
     })
 
     def _get_fernet(self) -> Fernet:
@@ -161,6 +166,21 @@ class ConfigManager:
                 logger.info(f"Moved encryption key to {key_file}")
             except Exception:
                 key_file = old_key_file  # Fall back to old location
+        if not key_file.exists():
+            # never make a new key while the old one sits in the app folder
+            # (core/data_dir.py moves it at start; if that failed, read it
+            # where it is): a new key leaves every saved login unreadable
+            try:
+                from core.data_dir import legacy_dirs
+                for d in legacy_dirs():
+                    candidate = Path(d) / ".encryption_key"
+                    if candidate.is_file() and candidate.stat().st_size > 0:
+                        logger.error(f"Encryption key is not in the data folder ({key_file}); using {candidate}. "
+                                     "Move it into the data folder: an update can delete the app folder.")
+                        key_file = candidate
+                        break
+            except Exception as e:
+                logger.debug(f"legacy key lookup failed: {e}")
         if key_file.exists():
             with open(key_file, 'rb') as f:
                 key = f.read()
@@ -784,6 +804,22 @@ class ConfigManager:
                 "seerr_url": "",
                 "seerr_api_key": "",
             },
+            # audiobook requests made in readmeabook, picked up and filled by
+            # soulsync (#2592). off by default. someone who isn't matched to a
+            # profile is held until the admin maps them (#2602); "profile"
+            # files them as profile_id instead. searching ones are left to
+            # readmeabook unless take_searching, and then only once they've
+            # sat searching_stale_days (#2605)
+            "readmeabook": {
+                "enabled": False,
+                "url": "",
+                "api_token": "",
+                "interval_seconds": 60,
+                "profile_id": 0,
+                "unmatched": "hold",
+                "take_searching": False,
+                "searching_stale_days": 7,
+            },
             # ai clients over /mcp, with an api key. off by default
             "mcp": {
                 "enabled": False,
@@ -845,6 +881,16 @@ class ConfigManager:
                 # 0 on either knob disables that half of the budget.
                 "search_min_gap_seconds": 2.0,
                 "max_searches_per_minute": 20,
+            },
+            # Jackett, the other indexer manager (#2860). Torrent indexers only,
+            # searched alongside Prowlarr's (core/indexer_client.py). The pacing
+            # and the indexer allowlist above cover both.
+            "jackett": {
+                "url": "",
+                "api_key": "",
+                # {indexer slug: 1-50}. Jackett has no priority of its own, so
+                # the Indexers card keeps it here.
+                "priorities": {},
             },
             # LRCLib — the community lyrics service behind the Lyrics
             # Filler, imports, retag and the player (core.lyrics_client).
@@ -1004,6 +1050,29 @@ class ConfigManager:
                 # the player saves an LRClib hit beside a library song as a
                 # .lrc / .txt (core.lyrics_local), never over an existing one
                 "lrclib_cache_player": True,
+                # Multi-source lyrics resolver priority, per-source toggles,
+                # and word-by-word preference (core.lyrics_providers)
+                "lyrics_sources": {
+                    "order": [
+                        "lrclib",
+                        "paxsenix",
+                        "lyricsplus",
+                        "betterlyrics",
+                        "lrcred",
+                        "netease",
+                        "musixmatch",
+                    ],
+                    "enabled": {
+                        "lrclib": True,
+                        "paxsenix": False,
+                        "lyricsplus": False,
+                        "betterlyrics": False,
+                        "lrcred": False,
+                        "netease": False,
+                        "musixmatch": False,
+                    },
+                    "prefer_word_synced": True,
+                },
                 # Opt-in local Whisper fallback when LRClib has no lyrics (#2427)
                 "whisper_lyrics_enabled": False,
                 "whisper_lyrics_model": "",
@@ -1015,10 +1084,21 @@ class ConfigManager:
                 # more words over a band, about the song's length on a cpu (#2448)
                 "whisper_lyrics_separate": False,
                 "post_process_order": ["musicbrainz", "deezer", "audiodb", "tidal", "qobuz", "lastfm", "genius"],
-                # Ordered preferred cover-art sources (empty = use the
-                # download's own art, i.e. today's behavior). Resolved + walked
-                # with fallback by core/metadata/art_sources.py.
-                "album_art_order": [],
+                # Ordered preferred cover-art sources (fresh-install default uses
+                # free high-res sources: Apple/iTunes, Deezer, CAA, TheAudioDB).
+                # Resolved + walked with fallback by core/metadata/art_sources.py.
+                "album_art_order": ["itunes", "deezer", "caa", "audiodb"],
+                # Maximum pixel dimension for embedded cover art (folder cover.jpg
+                # keeps full resolution). 0 disables downscaling.
+                "embed_art_max_size": 1400,
+                # Preferred script/language for artist, album, and track names:
+                # "original", "english", or "romanised".
+                "preferred_script": "original",
+                # Composer-first sort tags for classical releases.
+                "classical_composer_first_sort": True,
+                # Retention for music tag undo history (batches and cover blobs).
+                "tag_history_max_batches": 20,
+                "tag_history_max_age_days": 30,
                 # Minimum cover-art resolution (shortest side, px). A preferred
                 # source whose art is smaller is skipped so the next source is
                 # tried — stops a low-res Cover Art Archive upload from winning.
@@ -1037,6 +1117,13 @@ class ConfigManager:
                     # tagging the way they always have
                     "write_multi_artist": True,
                 },
+            },
+            "lyrics_ai": {
+                "enabled": False,
+                "base_url": "http://localhost:11434/v1",
+                "api_key": "",
+                "model": "llama3.2",
+                "target_language": "en",
             },
             "musicbrainz": {
                 "base_url": "https://musicbrainz.org/ws/2",
@@ -1139,6 +1226,10 @@ class ConfigManager:
                 "secondary_match_holiday": True,
                 "secondary_genres": "",
                 "secondary_album_titles": "",
+                # more libraries like the secondary one, asked after it in
+                # this order, the first match wins: [{id, enabled, name, path,
+                # genres, keywords, unmatched, match_holiday}]
+                "extra_libraries": [],
                 "podcasts_path": default_podcast_path,
                 "audiobooks_path": default_audiobook_path,
                 # extra folders an existing audiobook collection lives in (a
@@ -1224,6 +1315,11 @@ class ConfigManager:
                 # source left nameless stay out either way. OFF by default —
                 # behavior is byte-for-byte today's.
                 "wing_it_guesses": False,
+                # which release types a scheduled Process Wishlist run retries
+                # (#2685): all, watchlist (its default rules) or custom
+                # (auto_release_rules). all is today's behaviour
+                "auto_release_filter": "all",
+                "auto_release_rules": {},
             },
             "scripts": {
                 "path": "./scripts",

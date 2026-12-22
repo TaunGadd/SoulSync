@@ -74,7 +74,7 @@ def test_client_grab_passes_the_category(monkeypatch):
         def is_configured(self):
             return True
 
-    async def smart(adapter, url, category=None, save_path=None, fallback_magnet=None):
+    async def smart(adapter, url, category=None, save_path=None, fallback_magnet=None, **_kw):
         seen["category"] = category
         return "hash"
     # a grab goes to the instance its library is routed to (#2336)
@@ -115,7 +115,10 @@ def test_drain_enqueue_hands_the_category_to_the_client(db, monkeypatch):
     best = {"source": "usenet", "title": "Up.2009.1080p", "download_url": "http://nzb", "size_bytes": 5}
     item = {"tmdb_id": 5, "title": "Up", "year": 2009}
     assert vpw._default_enqueue(item, best, [best], "movie", "/media/kids")
-    assert vpw._default_enqueue(item, best, [best], "movie", "/media/movies")
+    # a person's search: the same item again skips the wait after a grab,
+    # never the release it already grabbed (#2838)
+    other = dict(best, title="Up.2009.2160p")
+    assert vpw._default_enqueue(dict(item, _manual=True), other, [other], "movie", "/media/movies")["ok"]
     assert seen[0].get("category") == "kids-nzb" and "category" not in seen[1]
 
 

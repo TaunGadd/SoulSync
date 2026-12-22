@@ -4,7 +4,7 @@
  * developer preview run the whole flow without touching the install.
  */
 
-export type Purpose = 'music' | 'video' | 'youtube' | 'podcasts' | 'audiobooks';
+export type Purpose = 'music' | 'video' | 'youtube' | 'podcasts' | 'audiobooks' | 'games';
 export type LockMode = 'open' | 'pin' | 'password';
 export type ServerKind = 'plex' | 'jellyfin' | 'navidrome' | 'music_assistant' | 'soulsync';
 export type SourceId =
@@ -26,7 +26,8 @@ export type FolderKey =
   | 'tv'
   | 'youtube'
   | 'podcasts'
-  | 'audiobooks';
+  | 'audiobooks'
+  | 'games';
 
 export type StepId =
   | 'welcome'
@@ -37,6 +38,7 @@ export type StepId =
   | 'sources'
   | 'metadata'
   | 'video'
+  | 'games'
   | 'library'
   | 'ready';
 
@@ -70,6 +72,8 @@ export interface Draft {
   folders: Record<FolderKey, string>;
   chain: SourceId[];
   slskd: { url: string; apiKey: string; connected: boolean };
+  /** Unfinished sign-in, kept only while the wizard is open. */
+  qobuz?: { email: string; password: string };
   deezerArl: string;
   /** set once the source's own sign-in finished (it saves its own session) */
   signedIn: Partial<Record<'tidal' | 'qobuz', boolean>>;
@@ -82,6 +86,12 @@ export interface Draft {
     tmdbKey: string;
     prowlarr: { url: string; apiKey: string };
     client: { kind: VideoClient; url: string; username: string; password: string; apiKey: string };
+  };
+  games: {
+    igdbClientId: string;
+    igdbClientSecret: string;
+    screenscraperUser: string;
+    screenscraperPassword: string;
   };
   follows: FollowPick[];
   playlistUrl: string;

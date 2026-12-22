@@ -382,6 +382,39 @@ describe('converted video', () => {
     expect(t.engine.getState().transcode?.reasons[0]).toMatch(/couldn't play it as it is/);
   });
 
+  it('a remux-primary playable carrying a transcode block swaps to its full-convert fallback on media error', async () => {
+    const t = setup({
+      playable: () => ({
+        url: '/t/movie/1?q=original&codecs=h264,hevc',
+        duration: 6000,
+        transcode: { video: 'copy', audio: 'copy', reasons: [] },
+        fallback_url: '/t/movie/1?q=original&vcopy=0',
+        fallback_transcode: {
+          video: 'h264',
+          audio: 'aac',
+          reasons: ['HEVC video to H.264'],
+        },
+      }),
+    });
+    t.engine.playItems([movie('1')]);
+    await t.flush();
+    const el = t.media.video!;
+    el.tick(240);
+    el.emit('error');
+    await t.flush();
+    expect(el.src).toBe('/t/movie/1?q=original&vcopy=0&t=240.00');
+    expect(t.engine.getState().status).not.toBe('error');
+    expect(t.engine.getState().transcode).toEqual({
+      video: 'h264',
+      audio: 'aac',
+      reasons: ['HEVC video to H.264'],
+    });
+    // a second failure on the fallback itself lands on error instead of looping
+    el.emit('error');
+    await t.flush();
+    expect(t.engine.getState().status).toBe('error');
+  });
+
   it('a file that needs converting but cannot be says why', async () => {
     const t = setup({
       playable: () => ({
@@ -1034,6 +1067,54 @@ describe('while the next item loads', () => {
     gate.resolve({ url: '/s/movie/b', duration: 100 });
     await t.flush();
     expect(t.media.video!.src).toBe('/s/movie/b');
+  });
+});
+
+describe('a converted stream cut short (#2575)', () => {
+  const converted = () => ({
+    url: '/t/1',
+    duration: 6000,
+    transcode: { video: 'copy' as const, audio: 'aac' as const, reasons: [] },
+  });
+
+  it('picks up at the same spot instead of calling it watched', async () => {
+    const t = setup({ playable: converted });
+    t.engine.playItems([movie('1'), movie('2')]);
+    await t.flush();
+    const el = t.media.video!;
+    el.tick(1500);
+    el.finish();
+    await settle();
+    await t.flush();
+    expect(el.src).toBe('/t/1?t=1500.30');
+    expect(t.engine.getState().item?.id).toBe('1');
+    expect(t.saves.some((x) => x.finished)).toBe(false);
+  });
+
+  it('a stream that ends at the same spot again really ends', async () => {
+    const t = setup({ playable: converted });
+    t.engine.playItems([movie('1')]);
+    await t.flush();
+    const el = t.media.video!;
+    el.tick(1500);
+    el.finish();
+    await settle();
+    await t.flush();
+    el.tick(0.5);
+    el.finish();
+    await t.flush();
+    expect(t.engine.getState().status).toBe('ended');
+  });
+
+  it('the real end is still the end', async () => {
+    const t = setup({ playable: converted });
+    t.engine.playItems([movie('1')]);
+    await t.flush();
+    const el = t.media.video!;
+    el.tick(5990);
+    el.finish();
+    await t.flush();
+    expect(t.engine.getState().status).toBe('ended');
   });
 });
 

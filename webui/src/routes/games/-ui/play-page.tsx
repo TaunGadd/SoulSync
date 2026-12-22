@@ -1,0 +1,691 @@
+/**
+ * Desktop Server-Hosted Play Surface (/games/play/$sessionId — P3 + P4).
+ *
+ * WebRTC low-latency player (pinned H.264, 2s IDR, 0 B-frames, playoutDelayHint=0),
+ * unreliable DataChannel input (Gamepad API + keyboard), opt-in Telemetry HUD,
+ * Save State / Instant Resume / Multi-Disc swap, Ask for Help + Handoff +
+ * Insurance restore, Co-op slots P2-P4 (IGDB-gated), and session chat.
+ */
+
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { Link, useNavigate } from '@tanstack/react-router';
+import { useEffect, useRef, useState } from 'react';
+
+import { PageFrame, PageHeader } from '@/components/page-header';
+import { Badge, Skeleton } from '@/components/primitives';
+import { appURL } from '@/platform/url-base';
+
+import {
+  endGameSession,
+  fetchControllerProfiles,
+  fetchGameChat,
+  fetchGameSession,
+  isRemoteGameSession,
+  joinGameCoop,
+  leaveGameCoop,
+  openGameHelp,
+  parkGameSession,
+  pauseGameSession,
+  postGameChat,
+  restoreGameInsurance,
+  saveControllerProfile,
+  saveGameSessionState,
+  swapGameDisc,
+} from '../-games.api';
+import { GameHudLines } from './game-hud';
+import { GameStageMessage } from './game-stage-message';
+import styles from './games.module.css';
+import { LatencyTestMarker } from './latency-test-marker';
+import { useEndedElsewhere } from './use-ended-elsewhere';
+import { buildKeyMap, useGamesWebRtc } from './use-games-webrtc';
+import { useStagePcTools } from './use-stage-pc-tools';
+import { useStagePs5Tools } from './use-stage-ps5-tools';
+
+const REBINDABLE_BUTTONS: ReadonlyArray<readonly [string, number]> = [
+  ['B (South)', 0],
+  ['A (East)', 8],
+  ['Y (West)', 1],
+  ['X (North)', 9],
+  ['L', 10],
+  ['R', 11],
+  ['Start', 3],
+  ['Select', 2],
+  ['Up', 4],
+  ['Down', 5],
+  ['Left', 6],
+  ['Right', 7],
+];
+
+export function GamesPlayPage({ sessionId }: { sessionId: string }) {
+  const navigate = useNavigate();
+  const queryClient = useQueryClient();
+  const videoRef = useRef<HTMLVideoElement | null>(null);
+  const [hudOpen, setHudOpen] = useState(true);
+  const [controlsOpen, setControlsOpen] = useState(false);
+  const [bindingBit, setBindingBit] = useState<number | null>(null);
+  const [customKeys, setCustomKeys] = useState<Record<string, number>>({});
+  const [chatInput, setChatInput] = useState('');
+
+  const sessionQuery = useQuery({
+    queryKey: ['games', 'session', sessionId],
+    queryFn: () => fetchGameSession(sessionId),
+    refetchInterval: 3000,
+  });
+  const controllersQuery = useQuery({
+    queryKey: ['games', 'controllers'],
+    queryFn: fetchControllerProfiles,
+    staleTime: 60_000,
+  });
+  const chatQuery = useQuery({
+    queryKey: ['games', 'session', sessionId, 'chat'],
+    queryFn: () => fetchGameChat(sessionId),
+    refetchInterval: 3000,
+  });
+
+  const activeSystemCode = sessionQuery.data?.session.system_code ?? '';
+  useEffect(() => {
+    const list = controllersQuery.data?.profiles ?? [];
+    const match =
+      list.find((p) => p.system_code === activeSystemCode) ??
+      list.find((p) => p.system_code === 'default');
+    if (match?.mapping?.keys) {
+      setCustomKeys(match.mapping.keys);
+    }
+  }, [controllersQuery.data, activeSystemCode]);
+
+  useEffect(() => {
+    if (bindingBit === null) return;
+    const onCapture = (event: KeyboardEvent) => {
+      event.preventDefault();
+      event.stopPropagation();
+      if (event.code === 'Escape') {
+        setBindingBit(null);
+        return;
+      }
+      setCustomKeys((prev) => {
+        const next: Record<string, number> = {};
+        for (const [k, b] of Object.entries(prev)) {
+          if (b !== bindingBit) next[k] = b;
+        }
+        next[event.code] = bindingBit;
+        return next;
+      });
+      setBindingBit(null);
+    };
+    window.addEventListener('keydown', onCapture, true);
+    return () => window.removeEventListener('keydown', onCapture, true);
+  }, [bindingBit]);
+
+  const isPlayStationRemote =
+    isRemoteGameSession(sessionId) && (activeSystemCode === 'ps5' || activeSystemCode === 'ps4');
+  const isPcRemote = isRemoteGameSession(sessionId) && activeSystemCode === 'pc';
+  const [pcKeyboardOn, setPcKeyboardOn] = useState(true);
+  const latencyFlashRef = useRef<() => void>(() => {});
+
+  const {
+    retryVideo,
+    streamState,
+    statusMessage,
+    gamepadConnected,
+    liveTelemetry,
+    unavailable,
+    sendTouchpad,
+    sendTouchpadClick,
+    sendMouse,
+    sendKey,
+    dualSenseSupported,
+    dualSenseConnected,
+    dualSenseName,
+    connectDualSense,
+    disconnectDualSense,
+  } = useGamesWebRtc({
+    sessionId,
+    handoffEpoch: sessionQuery.data?.session.handoff_epoch ?? 1,
+    keyOverrides: customKeys,
+    disableRetroKeyboard: isPcRemote && pcKeyboardOn,
+    onInputPress: () => latencyFlashRef.current(),
+    videoRef,
+  });
+
+  const {
+    latencyTestOn,
+    flashing,
+    flashCount,
+    triggerLatencyFlash,
+    toggleLatencyTest,
+    videoPointerProps,
+    touchpadClickButtonProps,
+  } = useStagePs5Tools({
+    isPlayStationRemote,
+    sendTouchpad,
+    sendTouchpadClick,
+  });
+  const {
+    keyboardEnabled: pcKeyboardEnabled,
+    pointerLocked: pcPointerLocked,
+    toggleKeyboard: togglePcKeyboard,
+    togglePointerLock: togglePcPointerLock,
+    pcVideoProps,
+  } = useStagePcTools({
+    isPcRemote,
+    videoRef,
+    sendMouse,
+    sendKey,
+    onInputPress: () => latencyFlashRef.current(),
+    keyboardEnabled: pcKeyboardOn,
+    onToggleKeyboard: () => setPcKeyboardOn((prev) => !prev),
+  });
+  latencyFlashRef.current = triggerLatencyFlash;
+
+  const saveControlsMut = useMutation({
+    mutationFn: () =>
+      saveControllerProfile({
+        name: `${activeSystemCode || 'default'} custom`,
+        system_code: activeSystemCode || 'default',
+        mapping: { keys: customKeys },
+        rumble_enabled: true,
+      }),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ['games', 'controllers'] });
+      window.showToast?.('Controller bindings saved.', 'success');
+    },
+  });
+
+  // Hotkey F9 toggles the Telemetry HUD (§6).
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === 'F9') {
+        event.preventDefault();
+        setHudOpen((prev) => !prev);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, []);
+
+  const pauseMut = useMutation({
+    mutationFn: () => pauseGameSession(sessionId),
+    onSuccess: () =>
+      void queryClient.invalidateQueries({ queryKey: ['games', 'session', sessionId] }),
+  });
+  const parkMut = useMutation({
+    mutationFn: () => parkGameSession(sessionId),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ['games'] });
+      window.showToast?.('Session parked — Instant Resume snapshot saved.', 'success');
+      void navigate({ to: '/games' });
+    },
+  });
+  const endMut = useMutation({
+    mutationFn: () => endGameSession(sessionId),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ['games'] });
+      window.showToast?.('Session ended.', 'info');
+      void navigate({ to: '/games' });
+    },
+  });
+  useEndedElsewhere(sessionQuery.data?.session.state, endMut.isPending || endMut.isSuccess, () => {
+    void queryClient.invalidateQueries({ queryKey: ['games'] });
+    void navigate({ to: '/games' });
+  });
+  const saveStateMut = useMutation({
+    mutationFn: () => saveGameSessionState(sessionId, 0),
+    onSuccess: () => window.showToast?.('Version-tagged save state saved (Slot 0).', 'success'),
+  });
+  const discMut = useMutation({
+    mutationFn: (idx: number) => swapGameDisc(sessionId, idx),
+    onSuccess: (_res, idx) => {
+      void queryClient.invalidateQueries({ queryKey: ['games', 'session', sessionId] });
+      window.showToast?.(`Swapped to Disc ${idx + 1}.`, 'success');
+    },
+  });
+  const helpMut = useMutation({
+    mutationFn: () => openGameHelp(sessionId),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ['games', 'session', sessionId] });
+      window.showToast?.('Help request opened — watchers can accept and run preflight.', 'info');
+    },
+  });
+  const restoreInsMut = useMutation({
+    mutationFn: (idx: number) => restoreGameInsurance(sessionId, idx),
+    onSuccess: (res) => {
+      window.showToast?.(
+        res.loaded
+          ? 'Restored pre-handoff insurance checkpoint.'
+          : res.toast || res.error || 'Could not restore.',
+        res.loaded ? 'success' : 'error',
+      );
+    },
+  });
+  const coopJoinMut = useMutation({
+    mutationFn: () => joinGameCoop(sessionId, undefined, true),
+    onSuccess: (res) => {
+      void queryClient.invalidateQueries({ queryKey: ['games', 'session', sessionId] });
+      window.showToast?.(`Bound co-op controller slot P${res.slot}.`, 'success');
+    },
+    onError: (err) =>
+      window.showToast?.(err instanceof Error ? err.message : 'Co-op unavailable.', 'error'),
+  });
+  const coopLeaveMut = useMutation({
+    mutationFn: (slot: number) => leaveGameCoop(sessionId, slot),
+    onSuccess: () =>
+      void queryClient.invalidateQueries({ queryKey: ['games', 'session', sessionId] }),
+  });
+  const chatMut = useMutation({
+    mutationFn: ({ body, kind }: { body: string; kind?: string }) =>
+      postGameChat(sessionId, body, kind),
+    onSuccess: () => {
+      setChatInput('');
+      void queryClient.invalidateQueries({ queryKey: ['games', 'session', sessionId, 'chat'] });
+    },
+  });
+
+  if (sessionQuery.isPending) {
+    return (
+      <PageFrame>
+        <Skeleton style={{ height: 360, borderRadius: 14 }} />
+      </PageFrame>
+    );
+  }
+
+  const sess = sessionQuery.data?.session;
+  // a PS5 or PC stream: no states, pause or park of ours, and the console's
+  // own reason when it ends
+  const remotePlay = isRemoteGameSession(sessionId);
+  const remoteQuit = remotePlay
+    ? ((sess as { remote_quit_reason?: string | null } | undefined)?.remote_quit_reason ?? null)
+    : null;
+  if (!sess) {
+    return (
+      <PageFrame>
+        <PageHeader title="Session not found" />
+        <p className={styles.empty}>
+          That play session has ended. <Link to="/games">Back to Games</Link>
+        </p>
+      </PageFrame>
+    );
+  }
+
+  const messages = chatQuery.data?.messages ?? [];
+  const quickActions = chatQuery.data?.quick_actions ?? sessionQuery.data?.quick_actions ?? [];
+
+  return (
+    <PageFrame>
+      <PageHeader
+        title={sess.game_name}
+        subtitle={`${sess.system_code.toUpperCase()} · ${sess.core_id} · ${sess.viewer_count} watching`}
+        actions={
+          <div className={styles.actionRow}>
+            <Badge tone={sess.state === 'playing' ? 'success' : 'warning'}>{sess.state}</Badge>
+            <button
+              className={styles.buttonPlain}
+              type="button"
+              onClick={() => setHudOpen((prev) => !prev)}
+            >
+              {hudOpen ? 'Hide HUD (F9)' : 'Telemetry HUD (F9)'}
+            </button>
+            <button
+              className={styles.buttonPlain}
+              type="button"
+              onClick={() => setControlsOpen((prev) => !prev)}
+            >
+              {controlsOpen ? 'Hide controls' : 'Controls'}
+            </button>
+            {isPcRemote ? (
+              <>
+                <button
+                  className={pcPointerLocked ? styles.button : styles.buttonPlain}
+                  type="button"
+                  data-pc-mouse-lock
+                  title="Lock pointer to the video for relative FPS camera mouse movement (Esc unlocks)"
+                  onClick={togglePcPointerLock}
+                >
+                  {pcPointerLocked ? 'Mouse locked (Esc)' : 'Mouse lock'}
+                </button>
+                <button
+                  className={pcKeyboardEnabled ? styles.button : styles.buttonPlain}
+                  type="button"
+                  data-pc-keyboard-toggle
+                  title="Forward keyboard keys directly to the remote PC (F9 still toggles HUD)"
+                  onClick={togglePcKeyboard}
+                >
+                  {pcKeyboardEnabled ? 'PC keyboard ✓' : 'PC keyboard off'}
+                </button>
+              </>
+            ) : null}
+            {isPlayStationRemote ? (
+              <>
+                <button
+                  className={styles.buttonPlain}
+                  type="button"
+                  data-ps5-touchpad-click
+                  title="Press or hold the PS5 touchpad button"
+                  {...touchpadClickButtonProps}
+                >
+                  Touchpad click
+                </button>
+                {dualSenseSupported ? (
+                  <button
+                    className={dualSenseConnected ? styles.button : styles.buttonPlain}
+                    type="button"
+                    data-dualsense-webhid
+                    onClick={() => {
+                      if (dualSenseConnected) {
+                        void disconnectDualSense();
+                      } else {
+                        void connectDualSense()
+                          .then((ok) => {
+                            if (ok) {
+                              window.showToast?.(
+                                'DualSense connected — gyro & adaptive triggers active.',
+                                'success',
+                              );
+                            }
+                          })
+                          .catch((err) => {
+                            window.showToast?.(
+                              err instanceof Error
+                                ? err.message
+                                : 'Could not open DualSense over WebHID.',
+                              'error',
+                            );
+                          });
+                      }
+                    }}
+                  >
+                    {dualSenseConnected
+                      ? `${dualSenseName ?? 'DualSense'} HID ✓`
+                      : 'Connect DualSense for full features'}
+                  </button>
+                ) : null}
+              </>
+            ) : null}
+            {remotePlay ? null : (
+              <>
+                <button
+                  className={styles.buttonPlain}
+                  type="button"
+                  onClick={() => saveStateMut.mutate()}
+                >
+                  Save state
+                </button>
+                <button
+                  className={styles.buttonPlain}
+                  type="button"
+                  onClick={() => pauseMut.mutate()}
+                >
+                  Pause
+                </button>
+                <button
+                  className={styles.buttonPlain}
+                  type="button"
+                  onClick={() => parkMut.mutate()}
+                >
+                  Park &amp; Resume later
+                </button>
+              </>
+            )}
+            <button className={styles.button} type="button" onClick={() => endMut.mutate()}>
+              End session
+            </button>
+          </div>
+        }
+      />
+
+      <div className={styles.playerLayout}>
+        <div className={styles.page}>
+          <div className={styles.viewportWrap} data-games-player-viewport>
+            <video
+              ref={videoRef}
+              className={`${styles.viewportVideo} ${
+                (liveTelemetry?.host?.is_2d ?? Boolean(sess.is_2d))
+                  ? styles.viewportVideoPixelated
+                  : ''
+              }`}
+              autoPlay
+              playsInline
+              muted={false}
+              {...(isPcRemote ? pcVideoProps : videoPointerProps)}
+              style={
+                streamState === 'live'
+                  ? isPlayStationRemote
+                    ? { touchAction: 'none', cursor: 'pointer' }
+                    : isPcRemote
+                      ? { touchAction: 'none' }
+                      : undefined
+                  : { position: 'absolute', opacity: 0, pointerEvents: 'none' }
+              }
+            />
+            <LatencyTestMarker active={latencyTestOn} flashing={flashing} flashCount={flashCount} />
+            {streamState !== 'live' ? (
+              <div className={styles.viewportPlaceholder}>
+                {retryVideo && (
+                  <button type="button" onClick={retryVideo}>
+                    Play
+                  </button>
+                )}
+                <GameStageMessage
+                  state={streamState}
+                  unavailable={unavailable}
+                  message={remoteQuit ?? statusMessage}
+                  controller={
+                    gamepadConnected
+                      ? 'Controller connected'
+                      : 'Connect a controller, or use the keyboard (arrows + Z / X / Enter)'
+                  }
+                  settingsHref={appURL('/settings?media=games&tab=library&view=emulation')}
+                />
+              </div>
+            ) : null}
+            <div className={styles.driverBanner}>
+              Driver: Profile {sess.driver_profile_id} ({sess.handoff_state})
+            </div>
+            {hudOpen ? (
+              <div className={styles.hudOverlay} data-games-telemetry-hud>
+                <GameHudLines
+                  telemetry={liveTelemetry}
+                  fallback={sess.telemetry}
+                  latencyTestOn={latencyTestOn}
+                  onToggleLatencyTest={toggleLatencyTest}
+                />
+                <span>
+                  Server CPU: {sess.cpu_cost_pct}% · GPU enc: {sess.gpu_encode_pct}%
+                </span>
+              </div>
+            ) : null}
+          </div>
+
+          {controlsOpen ? (
+            <section className={styles.panelCard}>
+              <div className={styles.wishlistTitleRow}>
+                <strong>Custom keyboard bindings ({sess.system_code.toUpperCase()})</strong>
+                <div className={styles.actionRow}>
+                  <button
+                    className={styles.buttonPlain}
+                    type="button"
+                    onClick={() => setCustomKeys({})}
+                  >
+                    Reset defaults
+                  </button>
+                  <button
+                    className={styles.button}
+                    type="button"
+                    disabled={saveControlsMut.isPending}
+                    onClick={() => saveControlsMut.mutate()}
+                  >
+                    {saveControlsMut.isPending ? 'Saving…' : 'Save profile'}
+                  </button>
+                </div>
+              </div>
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, marginTop: 8 }}>
+                {REBINDABLE_BUTTONS.map(([label, bit]) => {
+                  const merged = buildKeyMap(customKeys);
+                  const bound =
+                    Object.entries(merged)
+                      .filter(([, b]) => b === bit)
+                      .map(([code]) => code)
+                      .slice(-1)[0] ?? 'Unbound';
+                  return (
+                    <button
+                      key={bit}
+                      type="button"
+                      className={styles.buttonPlain}
+                      onClick={() => setBindingBit(bindingBit === bit ? null : bit)}
+                    >
+                      {label}: {bindingBit === bit ? 'Press a key…' : bound}
+                    </button>
+                  );
+                })}
+              </div>
+            </section>
+          ) : null}
+
+          {sess.disc_count > 1 ? (
+            <section className={styles.panelCard}>
+              <div className={styles.wishlistTitleRow}>
+                <strong>
+                  Disc {sess.active_disc_index + 1} of {sess.disc_count}
+                </strong>
+                <button
+                  type="button"
+                  className={styles.button}
+                  disabled={discMut.isPending}
+                  onClick={() => discMut.mutate((sess.active_disc_index + 1) % sess.disc_count)}
+                >
+                  Next disc
+                </button>
+                {Array.from({ length: sess.disc_count }, (_, idx) => (
+                  <button
+                    key={idx}
+                    type="button"
+                    className={idx === sess.active_disc_index ? styles.button : styles.buttonPlain}
+                    onClick={() => discMut.mutate(idx)}
+                  >
+                    Disc {idx + 1}
+                  </button>
+                ))}
+              </div>
+            </section>
+          ) : null}
+        </div>
+
+        <aside className={styles.sidePanel}>
+          <section className={styles.panelCard}>
+            <div className={styles.wishlistTitleRow}>
+              <strong>Help &amp; Handoff</strong>
+              <Badge tone="neutral">{sess.handoff_state}</Badge>
+            </div>
+            <div className={styles.actionRow}>
+              <button
+                className={styles.buttonPlain}
+                type="button"
+                disabled={sess.handoff_state !== 'HOST_DRIVING'}
+                onClick={() => helpMut.mutate()}
+              >
+                Ask for help
+              </button>
+              <Link
+                className={styles.buttonPlain}
+                to="/games/watch/$sessionId"
+                params={{ sessionId }}
+              >
+                Spectator view
+              </Link>
+            </div>
+            {sess.insurance_checkpoints.length > 0 ? (
+              <div className={styles.page}>
+                <span className={styles.recentMeta}>Insurance checkpoints (undo helper):</span>
+                {sess.insurance_checkpoints.map((cp) => (
+                  <button
+                    key={cp.index}
+                    type="button"
+                    className={styles.buttonPlain}
+                    onClick={() => restoreInsMut.mutate(cp.index)}
+                  >
+                    Restore: {cp.label}
+                  </button>
+                ))}
+              </div>
+            ) : null}
+          </section>
+
+          <section className={styles.panelCard}>
+            <div className={styles.wishlistTitleRow}>
+              <strong>Controller slots</strong>
+              <Badge tone={sess.coop_available ? 'success' : 'neutral'}>
+                {sess.coop_available ? `Up to ${sess.max_players}P co-op` : '1P only'}
+              </Badge>
+            </div>
+            {Object.entries(sess.slots).map(([slot, info]) => (
+              <div key={slot} className={styles.recentRow}>
+                <span>
+                  P{slot} — Profile {info.profile_id} ({info.client_kind})
+                </span>
+                {slot !== '1' ? (
+                  <button
+                    type="button"
+                    className={styles.buttonPlain}
+                    onClick={() => coopLeaveMut.mutate(Number(slot))}
+                  >
+                    Boot
+                  </button>
+                ) : null}
+              </div>
+            ))}
+            {sess.coop_available ? (
+              <button
+                type="button"
+                className={styles.buttonPlain}
+                onClick={() => coopJoinMut.mutate()}
+              >
+                Bind next co-op slot
+              </button>
+            ) : null}
+          </section>
+
+          <section className={styles.panelCard}>
+            <strong>Session chat ({sess.viewer_count} watching)</strong>
+            <div className={styles.actionRow}>
+              {quickActions.map((qa) => (
+                <button
+                  key={qa.id}
+                  type="button"
+                  className={styles.buttonPlain}
+                  onClick={() => chatMut.mutate({ body: qa.label, kind: 'quick_action' })}
+                >
+                  {qa.label}
+                </button>
+              ))}
+            </div>
+            <ul className={styles.chatList}>
+              {messages.map((m) => (
+                <li key={m.id} className={styles.chatRow}>
+                  <b>P{m.profile_id}:</b> {m.body}
+                </li>
+              ))}
+            </ul>
+            <form
+              className={styles.actionRow}
+              onSubmit={(event) => {
+                event.preventDefault();
+                if (chatInput.trim()) chatMut.mutate({ body: chatInput.trim() });
+              }}
+            >
+              <input
+                className={styles.searchInput}
+                type="text"
+                value={chatInput}
+                onChange={(e) => setChatInput(e.target.value)}
+                placeholder="Say something…"
+                aria-label="Session chat message"
+              />
+              <button className={styles.button} type="submit">
+                Send
+              </button>
+            </form>
+          </section>
+        </aside>
+      </div>
+    </PageFrame>
+  );
+}

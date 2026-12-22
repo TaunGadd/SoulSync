@@ -2,17 +2,22 @@ import { useQuery } from '@tanstack/react-query';
 import { createFileRoute } from '@tanstack/react-router';
 import { useEffect, useState } from 'react';
 
+import { usePermOn } from '@/platform/shell/my-permissions';
+
 import type { RailCard } from '../-lib/rails';
 import type { LibTrack } from '../-player.types';
 
 import { runtime } from '../-lib/format';
-import { libraryThumb, remoteImage } from '../-lib/images';
+import { albumArtwork, libraryThumb, remoteImage } from '../-lib/images';
 import { fileQuality, ownedReleases } from '../-lib/music';
 import { albumItems, isLibTrackOwned } from '../-lib/play-items';
-import { albumQuery, artistQuery, requestMusicTrack } from '../-player.api';
+import { sharePageLink } from '../-lib/share';
+import { SHARE_LINKS_PERMISSION } from '../-lib/share-links';
+import { albumMoreQuery, albumQuery, artistQuery, requestMusicTrack } from '../-player.api';
 import { Comments } from '../-ui/comments';
+import { CopyButton } from '../-ui/copy-button';
 import { DownloadButton } from '../-ui/download-button';
-import { DownloadIcon, PlusIcon } from '../-ui/icons';
+import { DownloadIcon, LinkIcon, PlusIcon } from '../-ui/icons';
 import { CardRail, Hero, PlayButton, PlayerLink, styles as s } from '../-ui/kit';
 import { LabelLink, MusicGenreLinks } from '../-ui/links';
 import { openAddToPlaylist } from '../-ui/music/add-to-playlist';
@@ -24,6 +29,7 @@ import { RateButton } from '../-ui/ratings/rate-sheet';
 import { ServerReviews } from '../-ui/ratings/reviews-section';
 import { HeroRating } from '../-ui/ratings/title-rating';
 import { useSections } from '../-ui/sections';
+import { openShareLink } from '../-ui/share-link';
 
 export const Route = createFileRoute('/player/music/album/$albumId')({
   validateSearch: (search: Record<string, unknown>): { track?: number } => {
@@ -76,6 +82,12 @@ function AlbumPage() {
     ...artistQuery(primaryArtistId ?? 0),
     enabled: sections.music && !!primaryArtistId && primaryArtistId > 0,
   });
+  const albumMore = useQuery({
+    ...albumMoreQuery(id),
+    enabled: sections.music && !sections.visiting && Number.isFinite(id),
+  });
+  const [shareNote, setShareNote] = useState<string | null>(null);
+  const canShareLinks = usePermOn(SHARE_LINKS_PERMISSION);
   const [reqState, setReqState] = useState<
     Record<string, 'sending' | 'wishlist' | 'requested' | 'owned' | 'error'>
   >({});
@@ -230,9 +242,48 @@ function AlbumPage() {
               meta={{ title: a.title, subtitle: a.primary_artist?.name ?? null }}
             />
             {queue.length ? (
-              <DownloadButton type="album" id={String(a.id)} title={a.title} />
+              <CopyButton key={a.id} kind="album" id={String(a.id)} title={a.title} />
             ) : null}
             {queue.length ? (
+              <DownloadButton type="album" id={String(a.id)} title={a.title} />
+            ) : null}
+            <button
+              type="button"
+              className={s.btn}
+              onClick={() => {
+                void sharePageLink({
+                  title: albumArtist ? `${a.title} · ${albumArtist}` : a.title,
+                }).then((out) => {
+                  if (out === 'copied') {
+                    setShareNote('Link copied');
+                    window.setTimeout(() => setShareNote(null), 2000);
+                  }
+                });
+              }}
+              data-nav
+            >
+              {shareNote ?? 'Share'}
+            </button>
+            {canShareLinks && queue.length && !sections.visiting ? (
+              <button
+                type="button"
+                className={s.btn}
+                onClick={() =>
+                  openShareLink({
+                    kind: 'album',
+                    id: String(a.id),
+                    title: a.title,
+                    subtitle: albumArtist,
+                    artwork: albumArtwork(a.id),
+                  })
+                }
+                data-nav
+              >
+                <LinkIcon />
+                One-time link
+              </button>
+            ) : null}
+            {queue.length && !sections.visiting ? (
               <button
                 type="button"
                 className={s.btn}
@@ -358,6 +409,35 @@ function AlbumPage() {
               ? { to: `/player/music/artist/${primaryArtistId}`, label: 'View artist' }
               : undefined
           }
+        />
+      ) : null}
+
+      {(albumMore.data?.featured_on.length ?? 0) > 0 ? (
+        <CardRail
+          title="Featured on your playlists"
+          cards={(albumMore.data?.featured_on ?? []).map((pl) => ({
+            key: `feat-pl-${pl.id}`,
+            title: pl.name,
+            subtitle: `${pl.matched_tracks} ${pl.matched_tracks === 1 ? 'track' : 'tracks'}`,
+            art: libraryThumb(pl.image_url) ?? remoteImage(pl.image_url),
+            href: `/player/music/playlist/${pl.id}`,
+            shape: 'square' as const,
+          }))}
+        />
+      ) : null}
+
+      {(albumMore.data?.similar_albums.length ?? 0) > 0 ? (
+        <CardRail
+          title="You might also like"
+          cards={(albumMore.data?.similar_albums ?? []).map((sim) => ({
+            key: `sim-al-${sim.id}`,
+            title: sim.title,
+            subtitle: [sim.artist_name, sim.year].filter(Boolean).join(' · ') || undefined,
+            art: libraryThumb(sim.image_url) ?? remoteImage(sim.remote_image_url),
+            href: `/player/music/album/${sim.id}`,
+            play: { kind: 'album' as const, id: Number(sim.id) },
+            shape: 'square' as const,
+          }))}
         />
       ) : null}
 

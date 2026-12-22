@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { SearchPlaylist } from '../-search.types';
 
-import { PlaylistPreviewModal } from './playlist-preview-modal';
+import { PlaylistPreviewModal, previewTrackForDownload } from './playlist-preview-modal';
 
 const mockFetchDeezerLinkPlaylist = vi.fn();
 const mockPostMirrorPlaylist = vi.fn();
@@ -22,6 +22,11 @@ vi.mock('@/routes/sync/-sync.api', () => ({
 
 vi.mock('@/routes/sync/-sync.import', () => ({
   buildMirrorPayload: (...args: unknown[]) => mockBuildMirrorPayload(...args),
+}));
+
+const mockKeepAsMine = vi.fn();
+vi.mock('@/routes/sync/-sync.importer', () => ({
+  keepAsMine: (...args: unknown[]) => mockKeepAsMine(...args),
 }));
 
 const samplePlaylist: SearchPlaylist = {
@@ -85,14 +90,25 @@ describe('PlaylistPreviewModal', () => {
     expect(mockFetchDeezerLinkPlaylist).toHaveBeenCalledWith('3155776842');
   });
 
-  it('mirrors playlist when "Add to Playlists" button is clicked', async () => {
+  it('adds it to My Playlists as your own, without mirroring it (#2921)', async () => {
+    window.showToast = vi.fn();
+    mockKeepAsMine.mockResolvedValue(12);
+    render(<PlaylistPreviewModal playlist={samplePlaylist} onClose={() => {}} />);
+    await screen.findByText('Hit Track 1');
+    fireEvent.click(screen.getByRole('button', { name: '+ My Playlists' }));
+    await screen.findByRole('button', { name: 'In My Playlists ✓' });
+    expect(mockKeepAsMine).toHaveBeenCalledTimes(1);
+    expect(mockPostMirrorPlaylist).not.toHaveBeenCalled();
+  });
+
+  it('mirrors playlist when "+ Mirrored" button is clicked', async () => {
     render(<PlaylistPreviewModal playlist={samplePlaylist} onClose={vi.fn()} />);
 
     await waitFor(() => {
       expect(screen.getByText('Hit Track 1')).toBeInTheDocument();
     });
 
-    const addBtn = screen.getByRole('button', { name: /\+ Add to Playlists/i });
+    const addBtn = screen.getByRole('button', { name: /\+ Mirrored/i });
     expect(addBtn).not.toBeDisabled();
 
     fireEvent.click(addBtn);
@@ -175,4 +191,96 @@ it('streams real Deezer artist-array payloads through the search player', async 
       }),
     ),
   );
+});
+
+// #2554: songs in the preview can be downloaded or wishlisted, picked or all
+describe('getting songs from the preview', () => {
+  const deezerSongs = [
+    {
+      id: '11',
+      name: 'Christmas Canon',
+      artists: ['Trans-Siberian Orchestra'],
+      album: 'The Christmas Attic',
+      album_cover_url: 'https://cover/a.jpg',
+      duration_ms: 257000,
+    },
+    {
+      id: '12',
+      name: 'Carol of the Drum',
+      artists: ['José Carreras'],
+      album: 'Christmas',
+      album_cover_url: '',
+      duration_ms: 181000,
+    },
+  ];
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mockFetchDeezerLinkPlaylist.mockResolvedValue({ tracks: deezerSongs });
+    window.openDownloadMissingModalForYouTube = vi.fn(async () => {});
+  });
+
+  it('ticked songs open the download dialog with only those, shaped for it', async () => {
+    const onClose = vi.fn();
+    render(<PlaylistPreviewModal playlist={samplePlaylist} onClose={onClose} />);
+    fireEvent.click(await screen.findByRole('checkbox', { name: 'Select Carol of the Drum' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Download selected (1)' }));
+
+    const open = vi.mocked(window.openDownloadMissingModalForYouTube!);
+    expect(open).toHaveBeenCalledTimes(1);
+    const [virtualId, name, tracks] = open.mock.calls[0];
+    expect(virtualId).toMatch(/^preview_deezer_3155776842_/);
+    expect(name).toBe('Top Deezer Hits (1 selected)');
+    expect(tracks).toEqual([
+      {
+        id: '12',
+        name: 'Carol of the Drum',
+        artists: ['José Carreras'],
+        album: { name: 'Christmas', images: [] },
+        duration_ms: 181000,
+      },
+    ]);
+    expect(onClose).toHaveBeenCalled();
+  });
+
+  it('the header button takes every song', async () => {
+    render(<PlaylistPreviewModal playlist={samplePlaylist} onClose={vi.fn()} />);
+    await screen.findByText('Christmas Canon');
+    fireEvent.click(screen.getByRole('button', { name: 'Download or wishlist' }));
+    const [, name, tracks] = vi.mocked(window.openDownloadMissingModalForYouTube!).mock.calls[0];
+    expect(name).toBe('Top Deezer Hits');
+    expect((tracks as Array<{ album: unknown }>).map((t) => t.album)).toEqual([
+      { name: 'The Christmas Attic', images: [{ url: 'https://cover/a.jpg' }] },
+      { name: 'Christmas', images: [] },
+    ]);
+  });
+
+  it('select all ticks every song, clear unticks them', async () => {
+    render(<PlaylistPreviewModal playlist={samplePlaylist} onClose={vi.fn()} />);
+    await screen.findByText('Christmas Canon');
+    fireEvent.click(document.getElementById('preview-select-all')!);
+    expect(screen.getByRole('button', { name: 'Download selected (2)' })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Clear' }));
+    expect(screen.queryByRole('button', { name: /Download selected/ })).toBeNull();
+  });
+});
+
+describe('previewTrackForDownload', () => {
+  it('keeps an album object as it is and names it', () => {
+    expect(
+      previewTrackForDownload({
+        id: 3,
+        title: 'Song',
+        artists: [{ name: 'A' }],
+        album: { id: 'al', title: 'Album' },
+        duration_ms: 1000,
+      }),
+    ).toEqual({
+      id: '3',
+      name: 'Song',
+      artists: ['A'],
+      album: { id: 'al', title: 'Album', name: 'Album' },
+      duration_ms: 1000,
+    });
+  });
 });

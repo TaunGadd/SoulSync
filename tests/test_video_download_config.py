@@ -24,7 +24,7 @@ def test_modes_are_video_only():
     861936c7a so it can be named explicitly in a hybrid chain; it is still a
     torrent underneath (the grab files it as one), it is just discoverable as
     its own lane."""
-    assert SOURCES == ("soulseek", "torrent", "usenet", "extto")
+    assert SOURCES == ("soulseek", "torrent", "usenet", "extto", "friend")
     assert MODES == ("soulseek", "torrent", "usenet", "extto", "hybrid")
     for music_only in ("spotify", "tidal", "qobuz", "deezer", "youtube"):
         assert music_only not in SOURCES
@@ -67,6 +67,8 @@ _SEED_DEFAULTS = {"seed_ratio_goal": 0.0, "seed_time_goal_hours": 0, "seed_remov
                   "usenet_remove_completed": "off",
                   # a release the client failed is replaced by the next one: on
                   "redownload_failed": True,
+                  # #2502: programs and shortcuts refused (on), the slow rule off
+                  "block_unsafe_files": True, "slow_min_kbps": 0, "slow_max_eta_hours": 0,
                   # Specials are monitored unless someone turns this off
                   "monitor_specials": True,
                   # no country's title is searched until someone picks one (#2367)

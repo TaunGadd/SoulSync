@@ -280,6 +280,9 @@ def _apply_engine_state_fallback(
     username = task.get('username') or ti.get('username')
     if username not in _STREAMING_SOURCE_NAMES:
         return
+    if task.get('_release_pick_done'):
+        # a release picked from search is imported once; its outcome is final
+        return
     manual_pick = bool(task.get('_user_manual_pick'))
     if not manual_pick and username not in _RELEASE_SOURCE_NAMES:
         return
@@ -379,7 +382,16 @@ def _row_extras(task: dict) -> dict:
     upgrade, the file it replaces (core/downloads/upgrade_rows.py), so the
     row reads "MP3 320 → FLAC" and the Upgrades filter can find it."""
     info = task.get('upgrade_of')
-    return {'upgrade_of': dict(info) if isinstance(info, dict) else None}
+    extras = {'upgrade_of': dict(info) if isinstance(info, dict) else None}
+    if task.get('_release_pick'):
+        # a whole release, not a track: the row offers no candidate retry
+        extras['release_pick'] = True
+    if task.get('release_summary'):
+        # a torrent/usenet release picked from search: what its import did,
+        # and whether some of its songs didn't make it (release_pick)
+        extras['release_summary'] = task.get('release_summary')
+        extras['release_partial'] = bool(task.get('release_partial'))
+    return extras
 
 
 def _attach_live_detail(task_status: dict, task: dict, live_info: Optional[dict]) -> None:
@@ -390,6 +402,25 @@ def _attach_live_detail(task_status: dict, task: dict, live_info: Optional[dict]
     detail = build_live_detail(task, live_info, task_status.get('status') or '')
     if detail:
         task_status['live_detail'] = detail
+
+
+def _run_wishlist_rows(batch: dict) -> list:
+    """the wishlist rows of this batch's whole run, as the merged batch poll
+    shows the run: one window, every sibling's rows at their own indexes. a
+    batch of no run keeps its own"""
+    run_id = batch.get('wishlist_run_id')
+    batches = [batch]
+    if run_id:
+        batches += [other for other in list(download_batches.values())
+                    if other is not batch and other.get('wishlist_run_id') == run_id]
+    rows, seen = [], set()
+    for each in batches:
+        for row in each.get('wishlist_rows') or []:
+            mark = (row.get('key'), row.get('index'))
+            if mark not in seen:
+                seen.add(mark)
+                rows.append(dict(row))
+    return sorted(rows, key=lambda row: row.get('index') or 0)
 
 
 def build_batch_status_data(batch_id: str, batch: dict, live_transfers_lookup: dict, deps: StatusDeps) -> dict:
@@ -409,6 +440,11 @@ def build_batch_status_data(batch_id: str, batch: dict, live_transfers_lookup: d
     album_bundle = _build_album_bundle_status(batch)
     if album_bundle:
         response_data['album_bundle'] = album_bundle
+    if batch.get('wishlist_rows') is not None \
+            and response_data["phase"] in ('queued', 'analysis', 'album_downloading'):
+        # the wishlist rows, until the tasks exist: the download window showed
+        # the whole wishlist as this batch, every song "On Wishlist" (#2782)
+        response_data['wishlist_rows'] = _run_wishlist_rows(batch)
 
     if response_data["phase"] in ('analysis', 'queued'):
         # Surface analysis_progress for both phases — ``queued`` rows
@@ -608,7 +644,9 @@ def build_batch_status_data(batch_id: str, batch: dict, live_transfers_lookup: d
                             # Verify bytes actually transferred before trusting state string
                             expected_size = live_info.get('size', 0)
                             transferred = live_info.get('bytesTransferred', 0)
-                            if expected_size > 0 and transferred < expected_size:
+                            # (streaming sources: the size can be an estimate, see monitor)
+                            if (expected_size > 0 and transferred < expected_size
+                                    and task.get('username') not in _STREAMING_SOURCE_NAMES):
                                 # State says complete but bytes don't match — keep current status
                                 task_status['status'] = task['status']
                                 logger.info(f"Task {task_id} state says complete but bytes incomplete ({transferred}/{expected_size})")

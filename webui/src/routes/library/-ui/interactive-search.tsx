@@ -5,6 +5,7 @@ import type { InspectorCandidate } from '@/features/downloads/inspector';
 
 import { DialogFrame, DialogHeader } from '@/components/dialog';
 import { decisionLabel, decisionPill } from '@/features/downloads/decisions';
+import { msClock, overrideBlockedReason } from '@/features/downloads/inspector';
 import { canListen, listenToCandidate } from '@/features/downloads/inspector-listen';
 
 import type {
@@ -18,17 +19,24 @@ import {
   fetchLibraryV2AlbumHistory,
   fetchLibraryV2QueueStatus,
   fetchLibraryV2TrackHistory,
+  fetchTaskCandidates,
+  grabRequestPickCandidate,
+  grabWishlistCandidate,
+  isPastedLink,
   LIBRARY_V2_QUERY_KEY,
   libraryScopesQueryOptions,
   libraryV2QualityProfilesQueryOptions,
   listSearchSources,
   rankSearchResultQuality,
+  retryDownloadTaskCandidate,
   searchSources,
   startSourceDownload,
   type Lib2EntityRef,
   type LibraryV2HistoryEntry,
+  type RequestPickRef,
   type SourceSearchResult,
   type SourceSearchTarget,
+  type TypedSearch,
 } from '../-library-v2.api';
 import styles from './library-v2-page.module.css';
 
@@ -71,7 +79,10 @@ function meetsCutoffOnly(r: SourceSearchResult, profile: LibraryV2QualityProfile
  *  the index of the best ranked target it plausibly satisfies, or null when
  *  the source doesn't expose enough facts to judge (never falsely reject).
  *  The authoritative check still runs in the import pipeline. */
-function profileTargetRank(r: SourceSearchResult, targets: LibraryV2RankedTarget[]): number | null {
+export function profileTargetRank(
+  r: SourceSearchResult,
+  targets: LibraryV2RankedTarget[],
+): number | null {
   if (targets.length === 0) return null;
   const { fmt, kbps, sampleRate, bitDepth } = resultFacts(r);
   if (!fmt) return null; // source exposes no quality info — don't judge
@@ -81,6 +92,8 @@ function profileTargetRank(r: SourceSearchResult, targets: LibraryV2RankedTarget
     // Only enforce numeric facts the result actually exposes.
     if (t.bit_depth && bitDepth !== null && bitDepth < t.bit_depth) continue;
     if (t.min_sample_rate && sampleRate !== null && sampleRate < t.min_sample_rate) continue;
+    // #2481: a stated rate above the target's cap doesn't match it
+    if (t.max_sample_rate && sampleRate !== null && sampleRate > t.max_sample_rate) continue;
     if (t.min_bitrate && kbps !== null && kbps < t.min_bitrate) continue;
     // Hi-res targets need positive evidence, not just absence of counter-evidence.
     if (t.bit_depth && t.bit_depth > 16 && bitDepth === null) continue;
@@ -108,7 +121,15 @@ function ageDays(publishDate?: string | null): number {
   return (Date.now() - then) / 86_400_000;
 }
 
-type SortKey = 'source' | 'title' | 'quality' | 'size' | 'age' | 'availability' | 'grabs';
+type SortKey =
+  | 'source'
+  | 'title'
+  | 'quality'
+  | 'size'
+  | 'length'
+  | 'age'
+  | 'availability'
+  | 'grabs';
 
 function sortValue(r: SourceSearchResult, key: SortKey): number | string {
   switch (key) {
@@ -120,6 +141,8 @@ function sortValue(r: SourceSearchResult, key: SortKey): number | string {
       return rankSearchResultQuality(r);
     case 'size':
       return resultSize(r) ?? 0;
+    case 'length':
+      return r.result_type === 'album' ? 0 : (r.duration ?? 0);
     case 'age':
       return ageDays(effMeta(r).publish_date);
     case 'availability': {
@@ -264,6 +287,7 @@ const SOURCE_LABELS: Record<string, string> = {
   soundcloud: 'SoundCloud',
   amazon: 'Amazon',
   lidarr: 'Lidarr',
+  friend: "Friend's server",
 };
 
 /** The download source (Soulseek / Usenet / HiFi / …) for the Source column. */
@@ -288,6 +312,16 @@ function effMeta(r: SourceSearchResult): NonNullable<SourceSearchResult['_source
     | { _source_metadata?: SourceSearchResult['_source_metadata'] }
     | undefined;
   return t0?._source_metadata ?? {};
+}
+
+/** A Soulseek peer can be messaged (chat.js opens a message for any
+ *  `data-chat-msg-user`); other sources' "usernames" are not people. */
+function soulseekPeer(r: SourceSearchResult): string {
+  if (effMeta(r).indexer) return '';
+  const source = (r.source ?? '').toLowerCase();
+  return source === 'soulseek' || (!source && !SOURCE_LABELS[(r.username ?? '').toLowerCase()])
+    ? (r.username ?? '')
+    : '';
 }
 
 /** The peer (Soulseek) or indexer (Usenet) detail. */
@@ -340,13 +374,14 @@ interface SourceSearchProgress {
 }
 
 type GrabLiveStatus = { state: GrabState; progress?: number };
-type SearchColumn = 'artist' | 'size' | 'age' | 'peers' | 'grabs';
+type SearchColumn = 'artist' | 'size' | 'length' | 'age' | 'peers' | 'grabs';
 type SearchColumnVisibility = Record<SearchColumn, boolean>;
 
 const SEARCH_COLUMNS_KEY = 'soulsync.libraryV2.interactiveSearch.columns.v1';
 const DEFAULT_SEARCH_COLUMNS: SearchColumnVisibility = {
   artist: true,
   size: true,
+  length: true,
   age: true,
   peers: true,
   grabs: true,
@@ -517,14 +552,26 @@ function ProfileBadge({
   );
 }
 
+/** Sources whose results are whole releases and cannot be pinned to one
+ *  wishlist track (matches core/downloads/pinned_batch.py). */
+const RELEASE_LEVEL_SOURCES = new Set(['torrent', 'usenet', 'lidarr']);
+
 /** Lidarr-style interactive search: search every configured SoulSync source for a
  *  release, pick one, and send it through the download pipeline. When the
  *  target entity's quality profile is provided, each result gets a preview
- *  badge of how it measures against the profile's ranked targets. */
+ *  badge of how it measures against the profile's ranked targets.
+ *
+ *  #2751: the one manual search for a song, wherever it opens (library,
+ *  wishlist, a failed or quarantined download, a held request); each opener
+ *  passes its own context so a grab still does what that page means. */
 export function InteractiveSearchModal({
   initialQuery,
   qualityProfile,
   entity,
+  downloadTaskId,
+  wishlistTrackId,
+  requestPick,
+  onPicked,
   canWrite,
   onClose,
 }: {
@@ -534,6 +581,14 @@ export function InteractiveSearchModal({
   /** Which lib2 entity grabs from this window act for. Sent with every grab
    *  so the pipeline keeps entity + profile context (audit P1-16). */
   entity?: Lib2EntityRef;
+  /** Failed or not-found download task being retried inside its own batch. */
+  downloadTaskId?: string;
+  /** Wishlist row: a grab is a pinned one-file download that clears the row. */
+  wishlistTrackId?: string;
+  /** Held request (#2199): searched as the requester, the pick lands in their library. */
+  requestPick?: RequestPickRef;
+  /** After a held request's pick started (the queue refreshes). */
+  onPicked?: () => void;
   canWrite: boolean;
   onClose: () => void;
 }) {
@@ -547,22 +602,57 @@ export function InteractiveSearchModal({
   const [selectedSources, setSelectedSources] = useState<Set<string>>(new Set());
   // Sources outside the download setup (YouTube, SoundCloud) join on request.
   const [includeExtra, setIncludeExtra] = useState(false);
-  // A library track or release is searched for by the server (its track and
-  // its release); only an artist-wide search still sends text.
-  const entityScoped = Boolean(entity?.trackId || entity?.albumId);
+  // A library track/release, download task, or wishlist item is searched for
+  // by the server itself; only an artist-wide search still sends text.
+  const entityScoped = Boolean(
+    entity?.trackId || entity?.albumId || downloadTaskId || wishlistTrackId || requestPick,
+  );
+  const trackScoped = Boolean(entity?.trackId || downloadTaskId || wishlistTrackId || requestPick);
+  // A wishlist row or held request downloads one pinned file: a whole
+  // torrent/usenet release can't be pinned to one track.
+  const pinnedPick = Boolean(wishlistTrackId || requestPick);
+  // The song's title/artist typed over its own (or a pasted link), #2751.
+  const [typed, setTyped] = useState<TypedSearch | null>(null);
+  const [editing, setEditing] = useState(false);
+  const [draftName, setDraftName] = useState('');
+  const [draftArtist, setDraftArtist] = useState('');
+  // why this song needs a hand: a failed or quarantined download's error
+  const [note, setNote] = useState('');
+  // the row's own title/artist, from the server: Edit search starts there
+  const [editBase, setEditBase] = useState<TypedSearch | null>(null);
+  // the server searched a pasted link: the pick keeps the row's own names
+  const [linkedQuery, setLinkedQuery] = useState(false);
+  // A retype carries into what a wishlist/request/task pick does; a library
+  // track's grab imports into that track, so there only a pasted link (the
+  // same song, found on its source) is offered.
+  const retypeOk = Boolean(downloadTaskId || wishlistTrackId || requestPick);
+  // what the failed download's own automatic search found, shown at once
+  const [cachedRows, setCachedRows] = useState<SourceSearchResult[]>([]);
+  useEffect(() => {
+    if (!downloadTaskId) return;
+    let live = true;
+    void fetchTaskCandidates(downloadTaskId).then((rows) => {
+      if (live) setCachedRows(rows);
+    });
+    return () => {
+      live = false;
+    };
+  }, [downloadTaskId]);
   const [searchedQueries, setSearchedQueries] = useState<string[]>([]);
   const [searchTarget, setSearchTarget] = useState<SourceSearchTarget | null>(null);
+  const [serverQualityProfileId, setServerQualityProfileId] = useState<number | null>(null);
   // The filtered reasons whose hits are shown anyway (chips on the right).
   const [shownCodes, setShownCodes] = useState<Set<string>>(new Set());
   // when nothing passes, the filtered hits show by themselves (#1980) until
   // the chips are touched; a new search starts over
   const chipsTouchedRef = useRef(false);
+  const resolvedProfileId = entity?.qualityProfileId ?? serverQualityProfileId;
   // Album/track actions use the ALBUM's own profile for the preview badge,
   // not the artist's (audit P1-17). The authoritative profile is resolved
   // server-side from the entity ids on grab either way.
   const profilesQuery = useQuery({
     ...libraryV2QualityProfilesQueryOptions(),
-    enabled: entity?.qualityProfileId != null,
+    enabled: resolvedProfileId != null,
   });
   const searchSourcesQuery = useQuery({
     queryKey: ['library-v2', 'download-search-sources'],
@@ -570,8 +660,8 @@ export function InteractiveSearchModal({
     staleTime: 60_000,
   });
   const effectiveProfile =
-    entity?.qualityProfileId != null
-      ? (profilesQuery.data?.find((p) => p.id === entity.qualityProfileId) ?? qualityProfile)
+    resolvedProfileId != null
+      ? (profilesQuery.data?.find((p) => p.id === resolvedProfileId) ?? qualityProfile)
       : qualityProfile;
   const [results, setResults] = useState<SourceSearchResult[]>([]);
   const [loading, setLoading] = useState(false);
@@ -582,7 +672,12 @@ export function InteractiveSearchModal({
   const [grabbed, setGrabbed] = useState<Record<string, GrabLiveStatus>>({});
   const [grabErrors, setGrabErrors] = useState<Record<string, string>>({});
   const [qualityCheck, setQualityCheck] = useState(true);
-  const [acoustidCheck, setAcoustidCheck] = useState(true);
+  // A file someone picks for a wishlist row, a held request or a failed
+  // download skips AcoustID, as those picks always have (the old inspector
+  // and candidates window): it is the file they chose, and a pick failing
+  // AcoustID would only land in quarantine. The switch turns it back on.
+  const pickSkipsAcoustid = Boolean(downloadTaskId || wishlistTrackId || requestPick);
+  const [acoustidCheck, setAcoustidCheck] = useState(!pickSkipsAcoustid);
   const [cutoffOnly, setCutoffOnly] = useState(false);
   const [columns, setColumns] = useState<SearchColumnVisibility>(loadSearchColumns);
   const [sort, setSort] = useState<{ key: SortKey; dir: 1 | -1 }>({ key: 'quality', dir: -1 });
@@ -597,22 +692,28 @@ export function InteractiveSearchModal({
     [],
   );
 
-  const sorted = useMemo(
-    () => sortSourceSearchResults(results, sort.key, sort.dir),
-    [results, sort],
-  );
+  // the exact track a pasted link names stays on top, whatever the sort
+  const sorted = useMemo(() => {
+    const all = sortSourceSearchResults(results, sort.key, sort.dir);
+    return [...all.filter((r) => r.linked), ...all.filter((r) => !r.linked)];
+  }, [results, sort]);
   const canFilterByCutoff = !!effectiveProfile && effectiveProfile.ranked_targets.length > 0;
   // What the download pipeline would take; the rest waits behind one row.
   const filtered = useMemo(
     () =>
       sorted.filter(
         (r) =>
-          r.decision?.accepted !== false &&
-          (!cutoffOnly || !effectiveProfile || meetsCutoffOnly(r, effectiveProfile)),
+          // the linked track is what was asked for: it shows, with its verdict
+          r.linked ||
+          (r.decision?.accepted !== false &&
+            (!cutoffOnly || !effectiveProfile || meetsCutoffOnly(r, effectiveProfile))),
       ),
     [sorted, cutoffOnly, effectiveProfile],
   );
-  const rejected = useMemo(() => sorted.filter((r) => r.decision?.accepted === false), [sorted]);
+  const rejected = useMemo(
+    () => sorted.filter((r) => !r.linked && r.decision?.accepted === false),
+    [sorted],
+  );
   // Why hits were filtered, most common first: one chip per reason.
   const rejectionCounts = useMemo(() => {
     const counts: Record<string, number> = {};
@@ -629,7 +730,20 @@ export function InteractiveSearchModal({
     }
   }, [loading, filtered.length, rejectionCounts]);
   const shownRejected = nearMissFirst(rejected.filter((r) => shownCodes.has(rejectedCode(r))));
-  const visible = [...filtered, ...shownRejected];
+  // the failed run's own finds that the fresh search didn't turn up again
+  // (marked blacklisted by the server like any hit, so the same refusals
+  // apply; the cutoff filter applies to them too)
+  const cachedOnly = useMemo(() => {
+    const fresh = new Set(results.map(resultKey));
+    return cachedRows.filter(
+      (r) =>
+        !fresh.has(resultKey(r)) &&
+        (!cutoffOnly || !effectiveProfile || meetsCutoffOnly(r, effectiveProfile)),
+    );
+  }, [cachedRows, results, cutoffOnly, effectiveProfile]);
+  const visible = [...filtered, ...shownRejected, ...cachedOnly];
+  // a retype goes with a pick; a searched link doesn't rename the song
+  const pickTyped = typed && !linkedQuery ? typed : undefined;
   // A chip appends its hits below every passing result, which with a page of
   // them happened out of sight: a click that showed nothing. Turning one on
   // scrolls to where they start.
@@ -650,7 +764,10 @@ export function InteractiveSearchModal({
     });
   const showGrabs = columns.grabs && visible.some((r) => effMeta(r).grabs != null);
   const columnCount =
-    4 + [columns.artist, columns.size, columns.age, showPeers, showGrabs].filter(Boolean).length;
+    4 +
+    [columns.artist, columns.size, columns.length, columns.age, showPeers, showGrabs].filter(
+      Boolean,
+    ).length;
 
   useEffect(() => {
     try {
@@ -724,8 +841,13 @@ export function InteractiveSearchModal({
     setShownCodes(new Set());
     chipsTouchedRef.current = false;
     const sources = [...activeSources];
-    const targets =
-      sources.length > 0 ? sources : [{ name: '__current__', display_name: 'Current source' }];
+    // a pasted link is searched once, on the link's own source (the server picks it)
+    const linkSearch = Boolean(typed && isPastedLink(typed.name));
+    const targets = linkSearch
+      ? [{ name: '__current__', display_name: 'Link' }]
+      : sources.length > 0
+        ? sources
+        : [{ name: '__current__', display_name: 'Current source' }];
     setLoading(true);
     setError(null);
     setResults([]);
@@ -753,15 +875,31 @@ export function InteractiveSearchModal({
             results: sourceResults,
             queries,
             target,
+            quality_profile_id: qualityProfileId,
+            note: why,
+            edit: rowOwn,
+            linked_query: searchedLink,
           } = await searchSources(
             q,
             source.name === '__current__' ? undefined : source.name,
             entity,
+            downloadTaskId || wishlistTrackId || requestPick || typed
+              ? {
+                  downloadTaskId,
+                  wishlistTrackId,
+                  requestPick,
+                  ...(typed ? { typed } : {}),
+                }
+              : undefined,
           );
           merged.push(...sourceResults);
           if (runSequence !== runSequenceRef.current) return;
           if (queries.length > 0) setSearchedQueries(queries);
+          if (why) setNote(why);
+          if (rowOwn) setEditBase(rowOwn);
+          setLinkedQuery(Boolean(searchedLink));
           if (target) setSearchTarget(target);
+          if (qualityProfileId != null) setServerQualityProfileId(qualityProfileId);
           if (sourceResults.length > 0) {
             setResults((current) => [...current, ...sourceResults]);
           }
@@ -811,7 +949,9 @@ export function InteractiveSearchModal({
   // There is nothing to type: the window searches as soon as the source list
   // has settled (so the first run already fans out over every source), and
   // again whenever the source choice changes.
-  const selectionKey = `${[...selectedSources].sort().join(',')}|${includeExtra}`;
+  const selectionKey = `${[...selectedSources].sort().join(',')}|${includeExtra}|${
+    typed ? `${typed.name}\u0000${typed.artist}` : ''
+  }`;
   const lastRunKeyRef = useRef<string | null>(null);
   useEffect(() => {
     if (searchSourcesQuery.isLoading || lastRunKeyRef.current === selectionKey) return;
@@ -821,7 +961,16 @@ export function InteractiveSearchModal({
   }, [searchSourcesQuery.isLoading, selectionKey]);
 
   async function grab(r: SourceSearchResult) {
-    if (!canWrite || (entity?.trackId && r.result_type === 'album')) return;
+    const releaseLevelBlocked = Boolean(
+      pinnedPick && RELEASE_LEVEL_SOURCES.has((r.source ?? r.username ?? '').toLowerCase()),
+    );
+    if (!canWrite || (trackScoped && r.result_type === 'album') || releaseLevelBlocked) return;
+    // the import refuses these whatever is picked (the inspector's rule)
+    const blocked = r.decision?.accepted === false ? overrideBlockedReason(r) : null;
+    if (blocked) {
+      window.showToast?.(blocked, 'error');
+      return;
+    }
     if (r.decision?.accepted === false) {
       const why = `${filteredReason(r)}${r.decision.detail ? `: ${r.decision.detail}` : ''}`;
       const checks = acoustidCheck
@@ -866,6 +1015,39 @@ export function InteractiveSearchModal({
     });
     const sinceMs = Date.now();
     try {
+      if (downloadTaskId) {
+        await retryDownloadTaskCandidate(downloadTaskId, r, {
+          qualityCheck,
+          skipAcoustid: !acoustidCheck,
+        });
+        window.showToast?.(`Downloading ${resultTitle(r)}`, 'success');
+        onClose();
+        return;
+      }
+      if (requestPick) {
+        await grabRequestPickCandidate(
+          requestPick,
+          r,
+          { qualityCheck, skipAcoustid: !acoustidCheck },
+          pickTyped,
+        );
+        onPicked?.();
+        window.showToast?.(`Downloading ${resultTitle(r)}`, 'success');
+        onClose();
+        return;
+      }
+      if (wishlistTrackId) {
+        await grabWishlistCandidate(
+          wishlistTrackId,
+          r,
+          { qualityCheck, skipAcoustid: !acoustidCheck },
+          pickTyped,
+        );
+        window.updateWishlistCount?.();
+        window.showToast?.(`Downloading ${resultTitle(r)}`, 'success');
+        onClose();
+        return;
+      }
       await startSourceDownload(r, { qualityCheck, skipAcoustid: !acoustidCheck }, entity);
       // Dispatch succeeded — that only means the download STARTED. Only a
       // grab naming a library entity can be watched through to its real
@@ -961,14 +1143,106 @@ export function InteractiveSearchModal({
         >
           {searchTarget
             ? `Searching for “${searchTarget.title ?? searchTarget.album ?? ''}” by ${searchTarget.artists.join(', ')}${
-                searchedQueries.length > 1 ? ` · ${searchedQueries.length} searches` : ''
-              }`
+                searchTarget.duration_ms ? ` · ${msClock(searchTarget.duration_ms)} long` : ''
+              }${searchedQueries.length > 1 ? ` · ${searchedQueries.length} searches` : ''}`
             : searchedQueries.length > 0
               ? `Searching for ${searchedQueries.map((q) => `“${q}”`).join(' and ')}`
               : 'Search sources and compare results before downloading.'}
         </span>
       </DialogHeader>
       <div className={styles.searchModalBody}>
+        {note ? (
+          <div className={styles.searchNote} role="note">
+            {note}
+          </div>
+        ) : null}
+        {trackScoped ? (
+          editing ? (
+            <form
+              className={styles.searchEdit}
+              aria-label="Edit search"
+              onSubmit={(e) => {
+                e.preventDefault();
+                const name = draftName.trim();
+                if (!name || (!retypeOk && !isPastedLink(name))) return;
+                const artist = draftArtist.trim();
+                // nothing changed: search for the row as it is, send no retype
+                const unchanged =
+                  !isPastedLink(name) &&
+                  editBase !== null &&
+                  name === editBase.name &&
+                  artist === editBase.artist;
+                setTyped(unchanged ? null : { name, artist: retypeOk ? artist : '' });
+                setEditing(false);
+              }}
+            >
+              <input
+                className={styles.searchInput}
+                aria-label={retypeOk ? 'Title, or a pasted link' : 'A pasted link'}
+                placeholder={
+                  retypeOk
+                    ? 'Title, or paste a Tidal / Qobuz / Deezer / SoundCloud link'
+                    : 'Paste a Tidal / Qobuz / Deezer / SoundCloud link to this song'
+                }
+                value={draftName}
+                maxLength={300}
+                onChange={(e) => setDraftName(e.target.value)}
+              />
+              {retypeOk ? (
+                <input
+                  className={styles.searchInput}
+                  aria-label="Artist to search for"
+                  placeholder="Artist (blank searches the title alone)"
+                  value={draftArtist}
+                  maxLength={300}
+                  disabled={isPastedLink(draftName)}
+                  onChange={(e) => setDraftArtist(e.target.value)}
+                />
+              ) : null}
+              <button
+                type="submit"
+                className={styles.btnPrimary}
+                disabled={!draftName.trim() || (!retypeOk && !isPastedLink(draftName))}
+              >
+                Search
+              </button>
+              <button type="button" className={styles.btnGhost} onClick={() => setEditing(false)}>
+                Cancel
+              </button>
+            </form>
+          ) : (
+            <div className={styles.searchEdit}>
+              <button
+                type="button"
+                className={styles.toolButton}
+                title={
+                  retypeOk
+                    ? 'Search under another title or artist, or paste a link to the song'
+                    : 'Paste a link to this song on Tidal, Qobuz, Deezer or SoundCloud'
+                }
+                onClick={() => {
+                  if (retypeOk) {
+                    setDraftName(typed?.name ?? editBase?.name ?? searchTarget?.title ?? '');
+                    setDraftArtist(
+                      typed?.artist ?? editBase?.artist ?? searchTarget?.artists.join(', ') ?? '',
+                    );
+                  } else {
+                    setDraftName(typed?.name ?? '');
+                    setDraftArtist('');
+                  }
+                  setEditing(true);
+                }}
+              >
+                {retypeOk ? 'Edit search' : 'Paste a link'}
+              </button>
+              {typed ? (
+                <button type="button" className={styles.toolButton} onClick={() => setTyped(null)}>
+                  Search for the original again
+                </button>
+              ) : null}
+            </div>
+          )
+        ) : null}
         {allSources.length > 1 || extraSources.length > 0 ? (
           <div className={styles.sourceChips} role="group" aria-label="Download sources">
             <button
@@ -1049,7 +1323,11 @@ export function InteractiveSearchModal({
             <span className={styles.toggleSwitch} aria-hidden="true" />
             AcoustID check
           </label>
-          <span className={styles.optionHint}>applied to grabs from this window</span>
+          <span className={styles.optionHint}>
+            {pickSkipsAcoustid
+              ? 'applied to grabs from this window; a file you pick here skips AcoustID unless you turn it on'
+              : 'applied to grabs from this window'}
+          </span>
           {canFilterByCutoff ? (
             <label className={styles.toggleOption}>
               <input
@@ -1127,6 +1405,7 @@ export function InteractiveSearchModal({
               <option value="title">Release</option>
               <option value="source">Source</option>
               <option value="size">Size</option>
+              <option value="length">Length</option>
               <option value="age">Age</option>
               <option value="availability">Peers</option>
               <option value="grabs">Grabs</option>
@@ -1147,6 +1426,7 @@ export function InteractiveSearchModal({
                 [
                   ['artist', 'Artist'],
                   ['size', 'Size'],
+                  ['length', 'Length'],
                   ['age', 'Age'],
                   ['peers', 'Peers / seeders'],
                   ['grabs', 'Grabs'],
@@ -1168,7 +1448,7 @@ export function InteractiveSearchModal({
         </div>
 
         <div className={styles.resultsWrap}>
-          {loading && results.length === 0 ? (
+          {loading && results.length === 0 && cachedOnly.length === 0 ? (
             <div className={styles.inlineLoading}>
               {activeSources.length === 1
                 ? `Searching ${activeSources[0].display_name}…`
@@ -1176,11 +1456,11 @@ export function InteractiveSearchModal({
                   ? `Searching ${activeSources.map((s) => s.display_name).join(', ')}…`
                   : 'Searching…'}
             </div>
-          ) : results.length === 0 ? (
+          ) : results.length === 0 && cachedOnly.length === 0 ? (
             <div className={styles.inlineLoading}>
               {error ? 'Search failed.' : 'No results from the searched sources.'}
             </div>
-          ) : filtered.length === 0 && rejected.length === 0 ? (
+          ) : filtered.length === 0 && rejected.length === 0 && cachedOnly.length === 0 ? (
             <div className={styles.inlineLoading}>
               No results meet{' '}
               {effectiveProfile?.name ? `"${effectiveProfile.name}"'s` : "the profile's"} cutoff —
@@ -1203,6 +1483,9 @@ export function InteractiveSearchModal({
                     {columns.size ? (
                       <SortTh label="Size" k="size" className={styles.colNum} />
                     ) : null}
+                    {columns.length ? (
+                      <SortTh label="Length" k="length" className={styles.colNum} />
+                    ) : null}
                     {columns.age ? <SortTh label="Age" k="age" className={styles.colNum} /> : null}
                     {showPeers ? (
                       <SortTh label="Peers" k="availability" className={styles.isAvail} />
@@ -1215,7 +1498,7 @@ export function InteractiveSearchModal({
                 </thead>
                 <tbody>
                   {filtered.map((r, i) => renderRow(r, i))}
-                  {filtered.length === 0 && shownRejected.length === 0 ? (
+                  {filtered.length === 0 && shownRejected.length === 0 && results.length > 0 ? (
                     <tr>
                       <td colSpan={columnCount} className={styles.filteredEmpty}>
                         Nothing here passed the download checks — the filters on the right show why.
@@ -1230,6 +1513,14 @@ export function InteractiveSearchModal({
                     </tr>
                   ) : null}
                   {shownRejected.map((r, i) => renderRow(r, i))}
+                  {cachedOnly.length ? (
+                    <tr>
+                      <td colSpan={columnCount} className={styles.filteredDivider}>
+                        Found by the automatic search that failed · {cachedOnly.length}
+                      </td>
+                    </tr>
+                  ) : null}
+                  {cachedOnly.map((r, i) => renderRow(r, i))}
                 </tbody>
               </table>
             </>
@@ -1253,7 +1544,12 @@ export function InteractiveSearchModal({
     const key = resultKey(r);
     const live = grabbed[key];
     const isAlbum = r.result_type === 'album';
-    const wrongScope = Boolean(entity?.trackId && isAlbum);
+    const wrongScope = Boolean(trackScoped && isAlbum);
+    const releaseLevelBlocked = Boolean(
+      pinnedPick && RELEASE_LEVEL_SOURCES.has((r.source ?? r.username ?? '').toLowerCase()),
+    );
+    const blockedReason = r.decision?.accepted === false ? overrideBlockedReason(r) : null;
+    const ungrabbable = wrongScope || releaseLevelBlocked || Boolean(blockedReason);
     const passedOver = r.decision?.accepted === false;
     const listen = listenRow(r);
     return (
@@ -1262,13 +1558,34 @@ export function InteractiveSearchModal({
           <span className={styles.sourceBadge} data-tone={sourceTone(r)}>
             {sourceLabel(r)}
           </span>
-          {sourceDetail(r) ? <span className={styles.sourceDetail}>{sourceDetail(r)}</span> : null}
+          {soulseekPeer(r) ? (
+            <button
+              type="button"
+              className={`${styles.sourceDetail} ${styles.peerLink} chat-user-link`}
+              data-chat-msg-user={soulseekPeer(r)}
+              title={`Shared by ${soulseekPeer(r)}. Message them on Soulseek`}
+            >
+              {soulseekPeer(r)}
+            </button>
+          ) : sourceDetail(r) ? (
+            <span className={styles.sourceDetail}>{sourceDetail(r)}</span>
+          ) : null}
         </td>
         <td title={resultTitle(r)}>
+          {r.linked ? (
+            <span className={styles.linkedBadge} title="The exact track the pasted link names">
+              Linked track
+            </span>
+          ) : null}
           <span className={styles.isTitle}>{resultTitle(r)}</span>
           {r.matched_track_title || r.matched_album_title ? (
             <span className={styles.releaseMatch}>
               Matched to {r.matched_track_title ?? r.matched_album_title}
+            </span>
+          ) : null}
+          {r.decision?.score != null ? (
+            <span className={styles.releaseMatch} title="How closely it matches the song">
+              Match {Math.round(r.decision.score * 100)}%
             </span>
           ) : null}
           {isAlbum ? (
@@ -1292,6 +1609,17 @@ export function InteractiveSearchModal({
         {columns.size ? (
           <td data-label="Size" className={styles.colNum}>
             {fmtBytes(resultSize(r))}
+          </td>
+        ) : null}
+        {columns.length ? (
+          <td
+            data-label="Length"
+            className={styles.colNum}
+            title={
+              searchTarget?.duration_ms ? `Wanted ${msClock(searchTarget.duration_ms)}` : undefined
+            }
+          >
+            {(!isAlbum && msClock(r.duration)) || '—'}
           </td>
         ) : null}
         {columns.age ? (
@@ -1331,12 +1659,24 @@ export function InteractiveSearchModal({
               className={styles.toolButton}
               data-requires-write=""
               title={
-                wrongScope ? 'An album result cannot be attached to one library track' : undefined
+                wrongScope
+                  ? entity?.trackId
+                    ? 'An album result cannot be attached to one library track'
+                    : 'An album result cannot be attached to one track'
+                  : releaseLevelBlocked
+                    ? "A torrent or Usenet hit is a whole release, so it can't be picked for one track"
+                    : (blockedReason ?? undefined)
               }
-              disabled={!canWrite || wrongScope || Boolean(live && live.state !== 'error')}
+              disabled={!canWrite || ungrabbable || Boolean(live && live.state !== 'error')}
               onClick={() => void grab(r)}
             >
-              {wrongScope ? 'Album result' : grabLabel(live)}
+              {wrongScope
+                ? 'Album result'
+                : releaseLevelBlocked
+                  ? 'Whole release'
+                  : blockedReason
+                    ? "Can't use"
+                    : grabLabel(live)}
             </button>
             {live?.state === 'downloading' ? (
               <span className={styles.grabProgress} aria-hidden="true">

@@ -262,6 +262,7 @@ def test_update_leaves_a_quiet_difference_alone(lib):
 
 def test_off_writes_nothing_and_the_finding_stays(lib):
     lib.config.values[tag_fill.SETTING] = 'off'
+    lib.config.values['repair.jobs.library_retag'] = {'enabled': True}
     observe(lib)
 
     assert drain(lib)['files'] == 0
@@ -762,3 +763,45 @@ def test_an_unknown_edition_writes_no_number():
               'genre': 'missing', 'edition': 'unknown'}
     assert tag_fill._check_fields(checks, 'fill') == ['genre']
     assert 'track_number' in tag_fill._check_fields({**checks, 'edition': 'correct'}, 'fill')
+
+
+# ── #2576: Re-tag switched off ───────────────────────────────────────────────
+
+def test_retag_off_and_fill_off_files_nothing(lib):
+    """the reporter dismissed the Re-tag results and switched the job off,
+    and new ones kept coming: the scan filed them whatever the switch said"""
+    lib.config.values[tag_fill.SETTING] = 'off'
+    observe(lib)
+    assert findings(lib) == []
+
+
+def test_retag_off_keeps_only_what_fill_writes_and_fill_closes_it(lib):
+    observe(lib)
+    found = findings(lib)
+    assert found and all(f['status'] == 'pending' for f in found)
+    drain(lib)
+    assert tags(lib).get('genre')
+    assert [f for f in findings(lib) if f['status'] == 'pending'] == []
+
+
+def test_a_pass_looks_at_so_many_files_and_the_next_goes_on_after_them(lib, monkeypatch):
+    """skipped files did not count: with a million open findings and few
+    blanks to fill, one pass walked them all (14 minutes for one tag) and
+    the repair worker's idle time never reached the long passes"""
+    import json as _json
+    with closing(lib.db._get_connection()) as conn, conn:
+        conn.executemany(
+            "INSERT INTO repair_findings(job_id, finding_type, status, details_json) "
+            "VALUES('library_retag','library_retag','pending',?)",
+            [(_json.dumps({'file_ids': [1000 + i]}),) for i in range(50)])
+    looked = []
+    monkeypatch.setattr(tag_fill, 'fill_file',
+                        lambda _db, file_id, **k: looked.append(file_id) or {'skip': 'nothing'})
+    drain(lib, look_limit=20)
+    assert looked == list(range(1000, 1020))
+    drain(lib, look_limit=20)
+    assert looked[20:] == list(range(1020, 1040))
+    drain(lib, look_limit=20)
+    assert looked[40:] == list(range(1040, 1050))
+    drain(lib, look_limit=20)            # the end reached: from the start again
+    assert looked[50:] == list(range(1000, 1020))

@@ -43,16 +43,17 @@ _MP4_FREEFORM = "----:com.apple.iTunes:"
 # (kind, key, payload) entries, opaque to the caller
 KeptSnapshot = List[Tuple[str, str, Any]]
 
-# facts about the recording, by their name in tagfields.FIELDS
+# facts about the recording (and release facts that only survive when no
+# metadata source replaces them), by their name in tagfields.FIELDS
 KEPT_FIELDS = ("bpm", "key", "composer", "lyricist", "conductor", "remixer", "grouping", "work",
-               "movement", "language", "encoder")
+               "movement", "language", "encoder", "lyrics", "copyright", "label")
 
 # and the ones with no single field: families of tags, credits lists, gapless
 _KEPT_RAW = {
     # involved people / musician credits (2.4 and 2.3), movement number, relative volume
-    "id3": ("TIPL", "TMCL", "IPLS", "MVIN", "RVA2"),
+    "id3": ("TIPL", "TMCL", "IPLS", "MVIN", "RVA2", "SYLT"),
     "vorbis": ("performer", "arranger", "producer", "engineer", "mixer", "djmixer", "writer",
-               "movement", "movementnumber", "movementtotal"),
+               "movement", "movementnumber", "movementtotal", "syncedlyrics"),
     "mp4": ("pgap", "\xa9mvi", "\xa9mvc", "shwm",
             _MP4_FREEFORM + "iTunSMPB", _MP4_FREEFORM + "iTunNORM",
             _MP4_FREEFORM + "PRODUCER", _MP4_FREEFORM + "ENGINEER", _MP4_FREEFORM + "MIXER",
@@ -63,6 +64,30 @@ _KEPT_RAW = {
 def _is_gain_key(name: Any) -> bool:
     upper = str(name or "").upper()
     return upper.startswith("REPLAYGAIN_") or upper.startswith("R128_")
+
+
+def _gain_value_ok(name: Any, values: Any) -> bool:
+    """False for a ReplayGain gain or peak SoulSync itself reads as broken
+    ('NaN dB', 'inf', junk; core/loudness.py): kept, it would sit in the file
+    for every other player while SoulSync ignores it (#2759). reference
+    loudness and R128_* values are kept as they are."""
+    from core.loudness import parse_gain, parse_peak
+    upper = str(name or "").upper()
+    if not upper.startswith("REPLAYGAIN_"):
+        return True
+    parse = parse_gain if upper.endswith("_GAIN") else parse_peak if upper.endswith("_PEAK") else None
+    if parse is None:
+        return True
+    items = values if isinstance(values, (list, tuple)) else [values]
+    texts = [bytes(v).decode("utf-8", "replace") if isinstance(v, (bytes, bytearray)) else v for v in items]
+    return bool(texts) and all(parse(t) is not None for t in texts)
+
+
+def _broken_gain(name: Any, values: Any) -> bool:
+    if _is_gain_key(name) and not _gain_value_ok(name, values):
+        logger.info("Not keeping the file's broken %s: %r", name, values)
+        return True
+    return False
 
 
 def snapshot_kept_tags(audio_file: Any, symbols: Any) -> KeptSnapshot:
@@ -80,6 +105,8 @@ def snapshot_kept_tags(audio_file: Any, symbols: Any) -> KeptSnapshot:
             wanted_txxx = {f.id3[5:] for f in fields if f.id3.startswith("TXXX:")}
             for frame in tags.getall("TXXX"):
                 desc = getattr(frame, "desc", "")
+                if _broken_gain(desc, list(getattr(frame, "text", []))):
+                    continue
                 if _is_gain_key(desc) or desc in wanted_txxx:
                     snap.append(("id3", desc, frame))
             for frame_id in [f.id3 for f in fields if ":" not in f.id3] + list(_KEPT_RAW["id3"]):
@@ -103,7 +130,8 @@ def snapshot_kept_tags(audio_file: Any, symbols: Any) -> KeptSnapshot:
                     (key if kind == "vorbis" else "")
                 if _is_gain_key(name) and key not in seen:
                     seen.add(key)
-                    snap.append((kind, key, list(tags[key])))
+                    if not _broken_gain(name, list(tags[key])):
+                        snap.append((kind, key, list(tags[key])))
     except Exception as exc:  # noqa: BLE001 - keeping tags never fails a tag write
         logger.debug("snapshot_kept_tags failed: %s", exc)
     return snap

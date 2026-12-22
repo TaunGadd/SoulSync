@@ -130,6 +130,19 @@ def register_routes(bp):
             logger.exception("extra stream failed to open %s", extra["path"])
             return jsonify({"error": "That file could not be opened for playback"}), 404
 
+    @bp.route("/detail/show/<int:item_id>/extras/<key>/special", methods=["POST"])
+    def video_extra_as_special(item_id, key):
+        """file one of a show's extras as one of its specials (#2857). body
+        {episode}: the special's number in season 0"""
+        from . import get_video_db
+        from core.video import extras
+        body = request.get_json(silent=True) or {}
+        try:
+            return jsonify({"success": True, **extras.file_as_special(
+                get_video_db(), item_id, key, body.get("episode"))})
+        except extras.SpecialError as e:
+            return jsonify({"success": False, "error": str(e)}), 400
+
     @bp.route("/detail/<kind>/<int:item_id>/library", methods=["GET"])
     def video_title_library(kind, item_id):
         from . import get_video_db
@@ -161,6 +174,15 @@ def register_routes(bp):
         if data is None:
             return jsonify({"error": "not found"}), 404
         data["can_manage"] = _is_admin()
+        # #2565: a stream folder can play it ({state, type}, never where)
+        if kind == "movie":
+            try:
+                from core.video.stream_links import stream_for
+                link = stream_for(db, "movie", item_id)
+                data["stream"] = ({"state": link["state"], "type": link["type"], "error": link["error"]}
+                                  if link else None)
+            except Exception:  # noqa: BLE001 - the page shows without it
+                data["stream"] = None
         return jsonify(data if _is_admin() else _strip_paths(data))
 
     @bp.route("/files/<int:file_id>/rename-plan", methods=["GET"])
@@ -262,27 +284,10 @@ def register_routes(bp):
         ids = _file_ids(request.args.get("file_ids"))
         if not ids:
             return jsonify({"success": False, "error": "file_ids is required"}), 400
-        db = get_video_db()
-        changes, conforming, unreachable = [], 0, 0
-        rows = db.library_file_rows(ids)          # each title read once
-        finder = file_ops.Locator(db)             # and each folder
-        for file_id in ids:
-            try:
-                plan = (file_ops.rename_plan(db, file_id, row=rows[file_id], finder=finder)
-                        if file_id in rows else {"error": "gone"}) or {}
-            except Exception:   # noqa: BLE001 - one unreadable file never ends the preview
-                plan = {"error": "could not be read"}
-            if plan.get("error"):
-                unreachable += 1
-            elif plan.get("conforms"):
-                conforming += 1
-            else:
-                changes.append({"file_id": file_id, "current": plan.get("current"),
-                                "expected": plan.get("expected")})
-        return jsonify({"success": True, "files": len(ids), "to_rename": len(changes),
-                        "already_named": conforming, "unreachable": unreachable,
-                        "changes": changes[:_PREVIEW_ROWS],
-                        "more": max(0, len(changes) - _PREVIEW_ROWS)})
+        lib = request.args.get("video_library")
+        lib = int(lib) if str(lib or "").isdigit() and int(lib) > 0 else None
+        out = file_ops.rename_preview(get_video_db(), ids, library_id=lib, limit=_PREVIEW_ROWS)
+        return jsonify({"success": True, **out})
 
     @bp.route("/files/delete-preview", methods=["GET"])
     def video_files_delete_preview():

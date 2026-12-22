@@ -580,6 +580,69 @@ def test_a_dismissal_fingerprinted_the_old_way_still_holds(worker, tmp_path):
     assert _file_finding(worker, song) is False
 
 
+def _stored_with_device(worker, song, dev, status):
+    """a row as the code before #2677 stored it: the inode plus a device number"""
+    import hashlib
+    details = json.loads(_rows(worker)[-1][3])
+    payload = {k: v for k, v in details.items() if not k.startswith('_')}
+    identity = {"ino": os.stat(song).st_ino, "dev": dev}
+    payload["_file_stat"] = identity
+    details["_dedup_fingerprint"] = hashlib.sha256(json.dumps(
+        payload, sort_keys=True, separators=(',', ':'), default=str).encode()).hexdigest()
+    details["_file_identity"] = identity
+    worker.db._conn.execute("UPDATE repair_findings SET status=?, details_json=? WHERE id=?",
+                            (status, json.dumps(details), _rows(worker)[-1][0]))
+    worker.db._conn.commit()
+
+
+def test_a_dismissal_survives_a_remount_that_changes_the_device_number(worker, tmp_path):
+    """#2677: zfs gives a dataset a new device number on every mount, and the
+    fingerprint carried it, so 583 dismissals came back after one reboot"""
+    song = tmp_path / "song.flac"
+    song.write_bytes(b"audio")
+    _file_finding(worker, song)
+    _stored_with_device(worker, song, dev=46, status='dismissed')  # mounted as 46 then
+    assert _file_finding(worker, song) is False                      # a different device now
+    assert [r[1] for r in _rows(worker)] == ['dismissed']
+    assert json.loads(_rows(worker)[0][3])["_file_identity"]["dev"] == 46  # the dismissal is kept as it was
+
+
+def test_a_finding_a_remount_already_brought_back_returns_to_dismissed(worker, tmp_path):
+    song = tmp_path / "song.flac"
+    song.write_bytes(b"audio")
+    _file_finding(worker, song)
+    _stored_with_device(worker, song, dev=46, status='dismissed')
+    worker.db._conn.execute(
+        "INSERT INTO repair_findings (job_id, finding_type, severity, status, entity_type,"
+        " entity_id, file_path, title, description, details_json)"
+        " SELECT job_id, finding_type, severity, 'pending', entity_type, entity_id, file_path,"
+        " title, description, details_json FROM repair_findings")
+    worker.db._conn.commit()
+    _stored_with_device(worker, song, dev=50, status='pending')  # refiled after the remount
+    assert _file_finding(worker, song) is False
+    assert [r[1] for r in _rows(worker)] == ['dismissed', 'dismissed']
+
+
+def test_new_rows_leave_the_device_number_out(worker, tmp_path):
+    song = tmp_path / "song.flac"
+    song.write_bytes(b"audio")
+    _file_finding(worker, song)
+    assert json.loads(_rows(worker)[0][3])["_file_identity"] == {"ino": os.stat(song).st_ino}
+
+
+def test_a_replaced_file_beside_a_remount_era_dismissal_still_surfaces(worker, tmp_path):
+    song = tmp_path / "song.flac"
+    song.write_bytes(b"old")
+    _file_finding(worker, song)
+    _stored_with_device(worker, song, dev=46, status='dismissed')
+    keep = tmp_path / "keep.flac"
+    os.link(song, keep)
+    replacement = tmp_path / "new.flac"
+    replacement.write_bytes(b"a new download")
+    os.replace(replacement, song)
+    assert _file_finding(worker, song) is True
+
+
 # --- #2005: the unreachable-library question, through the real fix path ------
 
 def _ask_unreachable(worker):
@@ -605,3 +668,64 @@ def test_the_unreachable_question_is_asked_once_and_closed_by_a_run_that_saw_the
     assert worker.retire_unreachable_finding() == 1
     assert conn.execute("SELECT status, user_action FROM repair_findings WHERE id=?",
                         (finding_id,)).fetchone() == ('resolved', 'obsolete')
+
+
+# ── #2853: an AcoustID mismatch is the file and the expected track ──────────
+
+def _acoustid(worker, song, track='t1', **answer):
+    details = {'expected_title': 'Song', 'expected_artist': 'Band',
+               'acoustid_title': 'Other', 'acoustid_artist': 'Someone',
+               'fingerprint_score': 0.93, 'title_similarity': 0.2,
+               'artist_similarity': 0.1, 'candidates': ['Other - Someone'],
+               'ambiguous': False}
+    details.update(answer)
+    return _raise(worker, job_id='acoustid_scanner', finding_type='acoustid_mismatch',
+                  entity_type='track', entity_id=track, file_path=str(song),
+                  details=details)
+
+
+def _dismiss_all(worker):
+    worker.db._conn.execute("UPDATE repair_findings SET status = 'dismissed'")
+    worker.db._conn.commit()
+
+
+def test_a_dismissed_acoustid_mismatch_stays_dismissed_when_acoustid_answers_differently(worker, tmp_path):
+    song = tmp_path / "song.flac"
+    song.write_bytes(b"audio")
+    assert _acoustid(worker, song) is True
+    _dismiss_all(worker)
+    # the next scans: a new score, a different top candidate, new similarities
+    assert _acoustid(worker, song, fingerprint_score=0.88, title_similarity=0.31) is False
+    assert _acoustid(worker, song, acoustid_title='Third', acoustid_artist='Else',
+                     candidates=['Third - Else', 'Other - Someone'], ambiguous=True) is False
+    assert [r[1] for r in _rows(worker)] == ['dismissed']
+
+
+def test_a_dismissal_made_under_the_old_fingerprint_holds_for_acoustid(worker, tmp_path):
+    """rows dismissed before #2853 carry the full-details fingerprint"""
+    song = tmp_path / "song.flac"
+    song.write_bytes(b"audio")
+    _acoustid(worker, song)
+    details = json.loads(_rows(worker)[0][3])
+    details["_dedup_fingerprint"] = "0" * 64
+    worker.db._conn.execute("UPDATE repair_findings SET status='dismissed', details_json=?",
+                            (json.dumps(details),))
+    worker.db._conn.commit()
+    assert _acoustid(worker, song, fingerprint_score=0.81) is False
+
+
+def test_an_acoustid_mismatch_comes_back_for_a_replaced_file_or_another_expected_track(worker, tmp_path):
+    song = tmp_path / "song.flac"
+    song.write_bytes(b"audio")
+    _acoustid(worker, song)
+    _dismiss_all(worker)
+    # the same path now expected to be a different track
+    assert _acoustid(worker, song, track='t2') is True
+    _dismiss_all(worker)
+    # a new download replaced the file
+    keep = tmp_path / "keep.flac"  # hold the old inode so it can't be reused
+    os.link(song, keep)
+    replacement = tmp_path / "new.flac"
+    replacement.write_bytes(b"new audio")
+    os.replace(replacement, song)
+    assert _acoustid(worker, song, track='t2') is True

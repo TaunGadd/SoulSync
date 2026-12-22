@@ -174,10 +174,26 @@ def ensure_table(cursor) -> None:
         cursor.execute("ALTER TABLE subsonic_otf_tracks ADD COLUMN provider_id TEXT")
     if "last_play_source" not in cols:
         cursor.execute("ALTER TABLE subsonic_otf_tracks ADD COLUMN last_play_source TEXT")
+    if "ext_album_id" not in cols:
+        # #2564: a song of an album you don't own, shown from the catalogue
+        # (core/subsonic/catalogue): its album and artist there
+        cursor.execute("ALTER TABLE subsonic_otf_tracks ADD COLUMN ext_album_id INTEGER")
+    if "lib2_track_id" not in cols:
+        # #2563: an album's missing slot shown in a music app is THAT track
+        # row: its own on-the-fly row (two editions with one title don't
+        # share one), and a promotion wants the row instead of a new wish
+        cursor.execute("ALTER TABLE subsonic_otf_tracks ADD COLUMN lib2_track_id INTEGER")
+    if "artists" not in cols:
+        # #2497: every artist of the song, a JSON list. `artist` is the joined
+        # display string, so a collab promoted to the wishlist became one
+        # artist named 'BABYMETAL, Electric Callboy'
+        cursor.execute("ALTER TABLE subsonic_otf_tracks ADD COLUMN artists TEXT")
     cursor.execute(
         "CREATE INDEX IF NOT EXISTS idx_subsonic_otf_promoted_time "
         "ON subsonic_otf_tracks (promoted, last_played_at, created_at)"
     )
+    # a liked song saved before it carried its id is found again by name (#2753)
+    cursor.execute("CREATE INDEX IF NOT EXISTS idx_subsonic_otf_title ON subsonic_otf_tracks (title)")
 
 
 def _db_cache_key(db) -> Optional[str]:
@@ -234,7 +250,10 @@ def _make_key(
     spotify_id: Optional[str] = None,
     provider: Optional[str] = None,
     provider_id: Optional[str] = None,
+    lib2_track_id: Optional[int] = None,
 ) -> str:
+    if lib2_track_id:
+        return f"lib2:{int(lib2_track_id)}"
     pid = str(provider_id).strip() if provider_id else ""
     prov = str(provider or "").strip().lower()
     if prov and pid:
@@ -243,6 +262,85 @@ def _make_key(
         return "sp:" + str(spotify_id).strip()
     norm = f"{artist.strip().lower()}|{title.strip().lower()}|{album.strip().lower()}"
     return "meta:" + hashlib.sha1(norm.encode("utf-8"), usedforsecurity=False).hexdigest()[:20]
+
+
+def key_for(
+    *,
+    title: str,
+    artist: str,
+    album: str = "",
+    spotify_id: Optional[str] = None,
+    provider: Optional[str] = None,
+    provider_id: Optional[str] = None,
+    lib2_track_id: Optional[int] = None,
+    **_ignored: Any,
+) -> str:
+    """the track_key ``register_track`` files these under, without filing"""
+    clean_prov = str(provider or "").strip().lower() or None
+    clean_pid = str(provider_id).strip() if provider_id else None
+    clean_sp = str(spotify_id).strip() if spotify_id else None
+    if clean_prov == "spotify" and clean_pid and not clean_sp:
+        clean_sp = clean_pid
+    elif clean_sp and not clean_prov:
+        clean_prov = "spotify"
+        clean_pid = clean_sp
+    return _make_key(str(title or "").strip() or "Unknown Title", str(artist or "").strip() or "Unknown Artist",
+                     str(album or "").strip(), spotify_id=clean_sp, provider=clean_prov,
+                     provider_id=clean_pid, lib2_track_id=lib2_track_id)
+
+
+def get_tracks(db, otf_ids: List[int]) -> List[Dict[str, Any]]:
+    """rows for these ids, in one query a chunk"""
+    ids = sorted({int(i) for i in otf_ids})
+    out: List[Dict[str, Any]] = []
+    with _conn(db) as conn:
+        _ensure_once(db, conn)
+        for i in range(0, len(ids), 500):
+            chunk = ids[i:i + 500]
+            out.extend(dict(r) for r in conn.execute(
+                "SELECT * FROM subsonic_otf_tracks WHERE id IN (%s)" % ",".join("?" for _ in chunk), chunk))
+    return out
+
+
+def ids_for_keys(db, keys: List[str]) -> Dict[str, int]:
+    """{track_key: row id} for the keys that have a row"""
+    out: Dict[str, int] = {}
+    keys = [k for k in dict.fromkeys(keys) if k]
+    with _conn(db) as conn:
+        _ensure_once(db, conn)
+        for i in range(0, len(keys), 500):
+            chunk = keys[i:i + 500]
+            for r in conn.execute("SELECT id, track_key FROM subsonic_otf_tracks WHERE track_key IN (%s)"
+                                  % ",".join("?" for _ in chunk), chunk).fetchall():
+                out[r["track_key"]] = int(r["id"])
+    return out
+
+
+def find_by_names(db, songs: List[Tuple[str, str, str]], *,
+                  not_provider: Optional[str] = None) -> Dict[Tuple[str, str, str], Dict[str, Any]]:
+    """{(title, artist, album): row} for the songs an on-the-fly row has with
+    that exact title, artist and album and a real id (not ``not_provider``'s),
+    the oldest row first: the song a playlist entry saved by its name only
+    was added from (#2753). one query on the title index"""
+    want = {(str(t or "").strip(), str(a or "").strip(), str(al or "").strip()) for t, a, al in songs}
+    want = {w for w in want if w[0]}
+    out: Dict[Tuple[str, str, str], Dict[str, Any]] = {}
+    if not want:
+        return out
+    titles = sorted({w[0] for w in want})
+    with _conn(db) as conn:
+        _ensure_once(db, conn)
+        for i in range(0, len(titles), 500):
+            chunk = titles[i:i + 500]
+            rows = conn.execute(
+                "SELECT * FROM subsonic_otf_tracks WHERE title IN (%s) AND provider IS NOT NULL "
+                "AND provider_id IS NOT NULL AND provider IS NOT ? ORDER BY id"
+                % ",".join("?" for _ in chunk), (*chunk, not_provider)).fetchall()
+            for r in rows:
+                k = (r["title"], r["artist"], r["album"] or "")
+                if k in want:
+                    out.setdefault(k, dict(r))
+    return out
 
 
 def register_track(
@@ -259,8 +357,15 @@ def register_track(
     disc_number: Optional[int] = None,
     release_year: Optional[int] = None,
     cover_url: Optional[str] = None,
+    artists: Optional[List[Any]] = None,
+    lib2_track_id: Optional[int] = None,
+    ext_album_id: Optional[int] = None,
 ) -> Dict[str, Any]:
-    """return the existing or newly created virtual track row."""
+    """return the existing or newly created virtual track row.
+
+    ``artists`` is the song's own artist list when the source gave one (names
+    or ``{name}`` dicts); ``artist`` stays the display string."""
+    clean_artists = artist_names(artists)
     clean_title = str(title or "").strip() or "Unknown Title"
     clean_artist = str(artist or "").strip() or "Unknown Artist"
     clean_album = str(album or "").strip()
@@ -274,14 +379,9 @@ def register_track(
         clean_pid = clean_sp
     clean_cover = str(cover_url).strip() if cover_url else None
     clean_year = _parse_year(release_year)
-    key = _make_key(
-        clean_title,
-        clean_artist,
-        clean_album,
-        spotify_id=clean_sp,
-        provider=clean_prov,
-        provider_id=clean_pid,
-    )
+    # one rule for the key, shared with key_for (a lookup without filing)
+    key = key_for(title=clean_title, artist=clean_artist, album=clean_album, spotify_id=clean_sp,
+                  provider=clean_prov, provider_id=clean_pid, lib2_track_id=lib2_track_id)
     now = time.time()
     with _conn(db) as conn:
         _ensure_once(db, conn)
@@ -290,16 +390,22 @@ def register_track(
             INSERT INTO subsonic_otf_tracks
                 (track_key, title, artist, album, duration_ms, spotify_id,
                  provider, provider_id, track_number, disc_number, release_year,
-                 cover_url, created_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                 cover_url, created_at, artists, lib2_track_id, ext_album_id)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(track_key) DO UPDATE SET
                 -- listed again (a playlist, a mix, search, radio): it's still in
                 -- use, so the stale-row prune counts from now (#2432)
                 created_at = MAX(subsonic_otf_tracks.created_at, excluded.created_at),
                 cover_url = COALESCE(NULLIF(subsonic_otf_tracks.cover_url, ''), excluded.cover_url),
                 release_year = COALESCE(subsonic_otf_tracks.release_year, excluded.release_year),
+                -- a song first listed without its place (top songs) takes it
+                -- from the album that lists it later; it never healed (#2866)
+                track_number = COALESCE(subsonic_otf_tracks.track_number, excluded.track_number),
+                disc_number = COALESCE(subsonic_otf_tracks.disc_number, excluded.disc_number),
                 provider = COALESCE(subsonic_otf_tracks.provider, excluded.provider),
-                provider_id = COALESCE(subsonic_otf_tracks.provider_id, excluded.provider_id)
+                provider_id = COALESCE(subsonic_otf_tracks.provider_id, excluded.provider_id),
+                artists = COALESCE(NULLIF(subsonic_otf_tracks.artists, ''), excluded.artists),
+                ext_album_id = COALESCE(subsonic_otf_tracks.ext_album_id, excluded.ext_album_id)
             """,
             (
                 key,
@@ -315,6 +421,9 @@ def register_track(
                 clean_year,
                 clean_cover,
                 now,
+                json.dumps(clean_artists) if len(clean_artists) > 1 else None,
+                int(lib2_track_id) if lib2_track_id else None,
+                int(ext_album_id) if ext_album_id else None,
             ),
         )
         conn.commit()
@@ -322,6 +431,75 @@ def register_track(
             "SELECT * FROM subsonic_otf_tracks WHERE track_key = ?", (key,)
         ).fetchone()
         return dict(row)
+
+
+def artist_names(value: Any) -> List[str]:
+    """a clean list of artist names from a list of names or ``{name}`` dicts"""
+    out: List[str] = []
+    for a in value if isinstance(value, (list, tuple)) else ():
+        name = str((a.get("name") if isinstance(a, dict) else a) or "").strip()
+        if name and name not in out:
+            out.append(name)
+    return out
+
+
+def stored_source_artists(row: Dict[str, Any]) -> List[str]:
+    """the song's artist list from the source data a row keeps as JSON (a
+    mirrored playlist's extra_data, a discovery pool row's track_data_json),
+    [] when it has none (#2497)"""
+    for key in ("artists", "extra_data", "track_data_json"):
+        raw = row.get(key)
+        if not raw:
+            continue
+        data = raw
+        if isinstance(raw, str):
+            try:
+                data = json.loads(raw)
+            except (TypeError, ValueError):
+                continue
+        if isinstance(data, list):
+            names = artist_names(data)
+        elif isinstance(data, dict):
+            # a mirrored row keeps the match it was given under matched_data
+            # (core/playlists/sources/base.py, api/mirrored_playlists.py) or
+            # the public embed's spotify_hint; a pool row the track itself
+            names = []
+            for holder in (data.get("matched_data"), data.get("spotify_hint"), data):
+                if isinstance(holder, dict):
+                    names = artist_names(holder.get("artists"))
+                    if names:
+                        break
+        else:
+            names = []
+        if names:
+            return names
+    return []
+
+
+def row_artists(row: Dict[str, Any]) -> List[str]:
+    """an on-the-fly row's artists: its stored list, else its one artist.
+    an older row (no list) keeps its display string whole: a name with a
+    comma in it ('Earth, Wind & Fire') is one artist"""
+    raw = row.get("artists")
+    if raw:
+        try:
+            names = artist_names(json.loads(raw))
+            if names:
+                return names
+        except (TypeError, ValueError):
+            pass
+    name = str(row.get("artist") or "").strip()
+    return [name] if name else []
+
+
+def link_ext_album(db, otf_id: int, ext_album_id: int) -> None:
+    """remember the catalogue album an on-the-fly song belongs to, so getSong
+    links it too (#2574). a link it has already is kept"""
+    with _conn(db) as conn:
+        _ensure_once(db, conn)
+        conn.execute("UPDATE subsonic_otf_tracks SET ext_album_id = ? "
+                     "WHERE id = ? AND ext_album_id IS NULL", (int(ext_album_id), int(otf_id)))
+        conn.commit()
 
 
 def get_track(db, otf_id: int) -> Optional[Dict[str, Any]]:
@@ -338,31 +516,51 @@ def lookup_library_ids(conn, artist_name: str, album_name: str = "") -> Dict[str
     out: Dict[str, int] = {}
     if conn is None:
         return out
-    a = str(artist_name or "").strip().lower()
-    al = str(album_name or "").strip().lower()
-    if a:
+    raw_artist = str(artist_name or "").strip()
+    raw_album = str(album_name or "").strip()
+    if raw_artist:
         try:
-            row = conn.execute(
-                "SELECT id FROM lib2_artists WHERE LOWER(name) = ? LIMIT 1", (a,)
-            ).fetchone()
+            # SQLite LOWER() folds only A-Z, so LOWER(name) = 'пилОт'.lower()
+            # misses ПилОт. The catalogue name_key is the folded form.
+            if raw_artist.isascii():
+                row = conn.execute(
+                    "SELECT id FROM lib2_artists WHERE LOWER(name) = ? LIMIT 1",
+                    (raw_artist.lower(),),
+                ).fetchone()
+            else:
+                from core.text.normalize import artist_name_key
+                key = artist_name_key(raw_artist)
+                row = conn.execute(
+                    "SELECT id FROM lib2_artists WHERE name_key = ? LIMIT 1",
+                    (key,),
+                ).fetchone() if key else None
             if row:
                 out["artist_id"] = int(row["id"])
         except Exception as exc:  # noqa: BLE001
-            logger.debug("library artist lookup skipped for %r: %s", a, exc)
-    if al:
+            logger.debug("library artist lookup skipped for %r: %s", raw_artist, exc)
+    if raw_album:
         try:
             # only an album of the artist that matched: by title alone an
             # unowned "Greatest Hits" linked to your Queen one (#2436)
             row = None
-            if "artist_id" in out:
+            if "artist_id" in out and raw_album.isascii():
                 row = conn.execute(
                     "SELECT id FROM lib2_albums WHERE primary_artist_id = ? AND LOWER(title) = ? LIMIT 1",
-                    (out["artist_id"], al),
+                    (out["artist_id"], raw_album.lower()),
                 ).fetchone()
+            elif "artist_id" in out:
+                wanted = raw_album.casefold()
+                for candidate in conn.execute(
+                    "SELECT id, title FROM lib2_albums WHERE primary_artist_id = ?",
+                    (out["artist_id"],),
+                ):
+                    if str(candidate["title"] or "").casefold() == wanted:
+                        row = candidate
+                        break
             if row:
                 out["album_id"] = int(row["id"])
         except Exception as exc:  # noqa: BLE001
-            logger.debug("library album lookup skipped for %r: %s", al, exc)
+            logger.debug("library album lookup skipped for %r: %s", raw_album, exc)
     return out
 
 
@@ -484,9 +682,12 @@ def _default_downloader(row: Dict[str, Any], cache_dir: str, *, ydl_factory=None
         shutil.rmtree(stage_dir, ignore_errors=True)
 
 
+# "english" alone dropped every upload with "English Lyrics" or "Eng Sub" in
+# its title, the song itself with subtitles (#2754): only an english version
+# is another take
 _ODD_TAKES = (
     "live", "cover", "karaoke", "remix", "slowed", "sped up",
-    "reverb", "8d", "instrumental", "nightcore", "english",
+    "reverb", "8d", "instrumental", "nightcore", "english ver", "eng ver",
 )
 
 
@@ -514,6 +715,10 @@ def _best_candidate(
     sped-up or english version unless the song itself says so"""
     entries = list(entries)
     want_t = _fold(title)
+    # the upload often leaves out the song's featuring credit: "Sunset Kiss"
+    # for "Sunset Kiss (feat. Polyphia)" on the artist's own channel (#2884)
+    from core.musicbrainz_service import strip_featuring_credit
+    bare_t = _fold(strip_featuring_credit(title))
     # a collab's credit ("Daft Punk, Pharrell Williams") matches on any of its
     # names: a Topic upload carries only the first (#2437)
     names = [n for n in (_fold(x) for x in re.split(r",|&|\bfeat\.?\b|\bft\.?\b|\bx\b", str(artist or ""), flags=re.I)) if n]
@@ -521,21 +726,25 @@ def _best_candidate(
     for e in entries:
         got_t = _fold(e.get("title"))
         where = got_t + " " + _fold(e.get("channel") or e.get("uploader"))
+        use_t = want_t
         if want_t and want_t not in got_t:
-            continue
+            if not (bare_t and bare_t != want_t and bare_t in got_t):
+                continue
+            use_t = bare_t      # the live/cover check below reads this title
         if names and not any(n in where for n in names):
             exact_length = bool(duration_ms and e.get("duration")) and \
                 abs(float(e["duration"]) - duration_ms / 1000.0) <= 2.0
             if strict_artist or not exact_length:
                 continue
         # whole words only: "live" isn't in "oliver", "cover" isn't in "discovery"
-        title_words, want_words = _words(got_t), _words(want_t)
+        title_words, want_words = _words(got_t), _words(use_t)
         if any(w in title_words and w not in want_words for w in _ODD_TAKES if " " not in w) \
-                or any(w in got_t and w not in want_t for w in _ODD_TAKES if " " in w):
+                or any(w in got_t and w not in use_t for w in _ODD_TAKES if " " in w):
             continue
         if not want_t and not (duration_ms and e.get("duration")):
             continue            # nothing to go by: a title that folds to nothing needs the length
-        score = 1.0
+        # an upload with the whole title, credit and all, beats one without
+        score = 1.0 if use_t == want_t else 0.75
         dur = e.get("duration")
         if duration_ms and dur:
             diff = abs(float(dur) - duration_ms / 1000.0)
@@ -549,8 +758,67 @@ def _best_candidate(
     if best is None and strict_artist and names and want_t:
         # the artist written another way (e.g. 柊マグネタイト / Hiiragi Magnetite):
         # the title and a length within 2 s still pin the song down
-        return _best_candidate(entries, title, artist, duration_ms, strict_artist=False)
+        best = _best_candidate(entries, title, artist, duration_ms, strict_artist=False)
+        if best is None:
+            # the title written another way: "*Asterisk" for "＊〜アスタリスク〜"
+            # (#2515), or "メタり！！" for "METALI!!" (#2754)
+            best = _other_script_title_upload(entries, want_t, names, duration_ms)
     return best
+
+
+def _has_other_script(text: str) -> bool:
+    """letters outside latin (kana, kanji, hangul, cyrillic, ...): the songs
+    whose official upload is often titled in romaji or english"""
+    return any(ch.isalpha() and not unicodedata.name(ch, "").startswith("LATIN")
+               for ch in str(text or ""))
+
+
+def _other_script_title_upload(entries, want_t: str, names, duration_ms: int):
+    """the song's title and its upload's in different scripts: the artist's
+    own channel and a length within 2 s of the song pin it down. a title in
+    another script whose upload is romanized or english (#2515), or a
+    romanized title whose official upload is in its own script (#2754: the
+    catalogue's "METALI!!" is "メタり！！" on BABYMETAL's channel). never a live
+    take, cover, remix and so on, and two different uploads that both fit is
+    too close to call"""
+    if not duration_ms or not names:
+        return None
+    ours_other = _has_other_script(want_t)
+    want_s = duration_ms / 1000.0
+    fits = []
+    for e in entries:
+        dur = e.get("duration")
+        if not dur or abs(float(dur) - want_s) > 2.0:
+            continue
+        channel = _fold(e.get("channel") or e.get("uploader"))
+        if not any(_is_artist_channel(channel, n) for n in names):
+            continue            # the artist's own channel, not a fan or label reupload
+        got_t = _fold(e.get("title"))
+        if _has_other_script(got_t) == ours_other:
+            # the same script as ours and the title isn't in it (the first
+            # pass looked): another song. only the other script stands in
+            continue
+        if any(w in _words(got_t) for w in _ODD_TAKES if " " not in w) \
+                or any(w in got_t for w in _ODD_TAKES if " " in w):
+            continue
+        fits.append((abs(float(dur) - want_s), e))
+    if not fits:
+        return None
+    if len({_fold(e.get("title")) for _d, e in fits}) > 1:
+        return None             # two different songs both fit: don't guess
+    fits.sort(key=lambda f: f[0])
+    return fits[0][1]
+
+
+def _is_artist_channel(channel: str, name: str) -> bool:
+    """the channel is the artist's own: the same name, its youtube music
+    "Name - Topic", or the name as whole words in it (never "ai" in "aimer")"""
+    if not channel or not name:
+        return False
+    if channel == name or channel == f"{name} topic":
+        return True
+    have, want = channel.split(), name.split()
+    return any(have[i:i + len(want)] == want for i in range(len(have) - len(want) + 1))
 
 
 def _parse_available_at(*sources: Dict[str, Any]) -> float:
@@ -969,6 +1237,62 @@ def maybe_prune(db, cfg_get: Callable[..., Any]) -> None:
         logger.debug("lazy otf prune failed: %s", exc)
 
 
+def primary_twin(row: Dict[str, Any], *, timeout_s: float = _DEFAULT_SEARCH_TIMEOUT_S) -> Optional[Dict[str, Any]]:
+    """the same song on the primary metadata source, for a catalogue
+    (deezer) song when the primary is another source (#2868). deezer
+    romanises names the primary keeps in their own script (彩糸乃七 is
+    "Saishinonana" there), and a wish with deezer's names filed the song
+    under a second artist. the same title, within 2 s, and the same artist or
+    album; None when there's no such song, or more than one, or no answer in
+    time (the deezer names stand then, as before)"""
+    if str(row.get("provider") or "").strip().lower() != "deezer":
+        return None
+    title = str(row.get("title") or "").strip()
+    length = int(row.get("duration_ms") or 0)
+    if not title or length <= 0:
+        return None
+
+    def _run() -> Optional[Dict[str, Any]]:
+        from core.library2.song_search import fold
+        from core.metadata.registry import get_client_for_source, get_primary_source
+        from core.search.sources import search_kind
+        primary = get_primary_source()
+        if not primary or primary == "deezer":
+            return None
+        client = get_client_for_source(primary)
+        if client is None:
+            return None
+        want_artists = {fold(a) for a in (row_artists(row) or [row.get("artist") or ""]) if a}
+        want_album = fold(row.get("album") or "")
+        hits = []
+        for item in search_kind(client, title, "tracks", primary, limit=20) or []:
+            if not isinstance(item, dict) or fold(item.get("name") or item.get("title")) != fold(title):
+                continue
+            if abs(int(item.get("duration_ms") or 0) - length) > 2000:
+                continue
+            album_val = item.get("album")
+            album = str(album_val.get("name") or "") if isinstance(album_val, dict) else str(album_val or "")
+            names = artist_names(item.get("artists")) or [str(item.get("artist") or "")]
+            if not ({fold(n) for n in names} & want_artists or (want_album and fold(album) == want_album)):
+                continue
+            hits.append({"artists": [n for n in names if n], "album": album,
+                         "provider": str(item.get("source") or primary).strip().lower(),
+                         "provider_id": str(item.get("id") or "") or None})
+        # the same recording listed twice (single and album) still names one artist
+        if not hits or len({tuple(h["artists"]) for h in hits}) != 1:
+            return None
+        return hits[0]
+
+    fut = _search_pool.submit(_run)
+    try:
+        return fut.result(timeout=max(0.5, float(timeout_s)))
+    except FuturesTimeoutError:
+        logger.debug("primary twin lookup timed out for %r", title)
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("primary twin lookup failed for %r: %s", title, exc)
+    return None
+
+
 def default_otf_search(
     query: str,
     limit: int = 10,
@@ -1000,14 +1324,18 @@ def default_otf_search(
                 client = get_client_for_source(src)
                 if client is None:
                     continue
-                items = search_kind(client, q, "tracks", src) or []
+                # as many as the page needs, with room for the duplicates
+                # search_unowned drops: the search stopped at 10 (#2867)
+                items = search_kind(client, q, "tracks", src, limit=min(50, limit + 10)) or []
             except Exception as exc:  # noqa: BLE001
                 logger.debug("otf catalogue search failed on %s: %s", src, exc)
                 continue
             if not items:
                 continue
             out: List[Dict[str, Any]] = []
-            for item in items[:limit]:
+            # all of them: search_unowned drops duplicates and stops at its
+            # limit. cut here first, a duplicate left the page short
+            for item in items:
                 if not isinstance(item, dict):
                     continue
                 title = str(item.get("name") or item.get("title") or "").strip()
@@ -1036,6 +1364,7 @@ def default_otf_search(
                     {
                         "title": title,
                         "artist": artist,
+                        "artists": artist_names(item.get("artists")),
                         "album": album,
                         "duration_ms": int(item.get("duration_ms") or 0),
                         "provider": item_src,
@@ -1184,6 +1513,7 @@ def search_unowned(
                 provider_id=pid,
                 release_year=item.get("release_year") or item.get("release_date"),
                 cover_url=item.get("cover_url") or item.get("image_url"),
+                artists=item.get("artists"),
             )
             lib_ids = lookup_library_ids(conn, artist, album)
             results.append(to_subsonic_song(otf, library_ids=lib_ids))
@@ -1286,7 +1616,7 @@ def similar_unowned(
                     f"""
                     SELECT track_name, artist_name, album_name, album_cover_url,
                            duration_ms, release_date, source,
-                           spotify_track_id, deezer_track_id, itunes_track_id
+                           spotify_track_id, deezer_track_id, itunes_track_id, track_data_json
                     FROM discovery_pool
                     WHERE profile_id = ?
                       AND LOWER(artist_name) IN ({placeholders})
@@ -1309,7 +1639,7 @@ def similar_unowned(
                 """
                 SELECT track_name, artist_name, album_name, album_cover_url,
                        duration_ms, release_date, source, artist_genres,
-                       spotify_track_id, deezer_track_id, itunes_track_id
+                       spotify_track_id, deezer_track_id, itunes_track_id, track_data_json
                 FROM discovery_pool
                 WHERE profile_id = ?
                   AND artist_genres IS NOT NULL
@@ -1359,6 +1689,7 @@ def similar_unowned(
             provider_id=pid,
             release_year=item.get("release_date"),
             cover_url=item.get("album_cover_url"),
+            artists=stored_source_artists(item),   # every artist, for a promote (#2497)
         )
         lib_ids = lookup_library_ids(conn, artist, album)
         results.append(to_subsonic_song(otf, library_ids=lib_ids))

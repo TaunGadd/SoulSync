@@ -1,6 +1,6 @@
 import type { ResponsePromise } from 'ky';
 
-import { queryOptions, type QueryClient } from '@tanstack/react-query';
+import { infiniteQueryOptions, queryOptions, type QueryClient } from '@tanstack/react-query';
 
 import type { CandidateDecision } from '@/features/downloads/decisions';
 
@@ -1266,18 +1266,59 @@ export type LibraryV2MetadataEntity =
   | 'release_edition'
   | 'recording';
 
+export interface LibraryV2MetadataOverrideOptions {
+  writeToFiles?: boolean;
+  autoLock?: boolean;
+  onWriteJob?: (jobId: string) => void;
+}
+
+export interface LibraryV2OverrideWriteJob {
+  job_id: string;
+  entity_type: string;
+  entity_id: number;
+  status: 'queued' | 'running' | 'completed' | 'failed';
+  applied_files?: number;
+  changed_fields?: number;
+  batch_id?: string | null;
+  locked_fields?: string[];
+  errors?: string[];
+  error?: string | null;
+}
+
+export async function getLibraryV2OverrideWriteJob(
+  jobId: string,
+): Promise<LibraryV2OverrideWriteJob> {
+  const payload = await lib2Json<Ok & { job: LibraryV2OverrideWriteJob }>(
+    apiClient.get(`library/v2/metadata-overrides/write-jobs/${encodeURIComponent(jobId)}`),
+    'Could not check tag write job',
+  );
+  return payload.job;
+}
+
 export async function updateLibraryV2MetadataOverrides(
   entity: LibraryV2MetadataEntity,
   entityId: number,
   values: Record<string, unknown>,
   clear: string[] = [],
+  options?: LibraryV2MetadataOverrideOptions,
 ): Promise<Record<string, unknown>> {
-  const payload = await lib2Json<Ok & { overrides?: Record<string, unknown> }>(
+  const body: Record<string, unknown> = { set: values, clear };
+  if (options?.writeToFiles) {
+    body.write_to_files = true;
+    body.auto_lock = Boolean(options.autoLock);
+  }
+  const payload = await lib2Json<
+    Ok & { overrides?: Record<string, unknown>; write_job?: { job_id?: string; status?: string } }
+  >(
     apiClient.patch(`library/v2/metadata-overrides/${entity}/${entityId}`, {
-      json: { set: values, clear },
+      json: body,
     }),
     'Edit failed',
   );
+  const jobId = payload.write_job?.job_id;
+  if (jobId && options?.onWriteJob) {
+    options.onWriteJob(jobId);
+  }
   return payload.overrides ?? {};
 }
 
@@ -1637,6 +1678,19 @@ export interface LibraryV2HistoryEntry {
   changed_fields?: string[];
   job_id?: string | null;
   payload?: Record<string, unknown>;
+  /** `title_healed`: the scan took the file's title back (#2549); undone with
+   *  `undoLibraryV2TitleHeal`. */
+  heal_id?: number;
+  undone?: boolean;
+}
+
+/** Put a title the scan took back from its file the way it was. The scan never
+ *  heals that track again. */
+export async function undoLibraryV2TitleHeal(healId: number): Promise<void> {
+  await lib2Json(
+    apiClient.post(`library/v2/title-heals/${healId}/undo`),
+    'Could not undo the title change',
+  );
 }
 
 export async function fetchLibraryV2ArtistHistory(
@@ -1690,6 +1744,9 @@ export interface LibraryV2TagDiffField {
    *  nor the tag name is that key, so the row carries it rather than making
    *  the client keep its own copy of the mapping. */
   manual_key?: string;
+  /** Why re-tag leaves this row alone. `version_word`: the file's title is the
+   *  library's plus a version qualifier like "(Instrumental)" (#2549). */
+  reason?: 'version_word';
 }
 
 export interface LibraryV2TagPreviewTrack {
@@ -1701,6 +1758,8 @@ export interface LibraryV2TagPreviewTrack {
   album_type: string | null;
   file_path: string | null;
   diff: LibraryV2TagDiffField[];
+  /** Rows re-tag keeps as they are on purpose, each with its `reason`. */
+  kept?: LibraryV2TagDiffField[];
   has_changes: boolean;
   /** Whether any changing field on this track is hand-set. */
   has_manual_conflict?: boolean;
@@ -2016,6 +2075,16 @@ export async function startLibraryV2AlbumReplayGain(albumId: number): Promise<st
   );
   if (!payload.job_id) throw new Error('ReplayGain did not return a job id');
   return payload.job_id;
+}
+
+/** #2594: stop wanting the album's songs you don't have. each is un-hearted
+ *  as your own choice; the album's heart takes them back. returns how many */
+export async function unwantLibraryV2AlbumMissing(albumId: number): Promise<number> {
+  const payload = await lib2Json<Ok & { unwanted?: number }>(
+    apiClient.post(`library/v2/albums/${albumId}/unwant-missing`, { json: {} }),
+    "Couldn't change what's wanted",
+  );
+  return payload.unwanted ?? 0;
 }
 
 /** Analyze one track and write its track-level ReplayGain tags (synchronous).
@@ -2533,18 +2602,52 @@ export function libraryV2EnabledQueryOptions() {
   });
 }
 
-export function libraryV2ArtistsQueryOptions(
-  search: Pick<LibraryV2Search, 'q' | 'sort' | 'page' | 'monitored'> & {
-    includeSize?: boolean;
-  } & LibraryV2ListFilters,
-) {
-  const queryKey = [
+/** #2548: the next page after this one, or none at the end */
+export function nextListPage(last: {
+  pagination?: LibraryV2Pagination | null;
+}): number | undefined {
+  const p = last.pagination;
+  return p?.has_next ? p.page + 1 : undefined;
+}
+
+/** #2548: the page before the window's first one, or none at the top */
+export function previousListPage(first: {
+  pagination?: LibraryV2Pagination | null;
+}): number | undefined {
+  const p = first.pagination;
+  return p?.has_prev && p.page > 1 ? p.page - 1 : undefined;
+}
+
+/** a scrolling list keeps this many pages (6 x 75 = 450 rows). past it the
+ *  far end is dropped and loads again when you scroll back to it, so the dom
+ *  stays bounded and a refresh asks for 6 pages at most, not every page you
+ *  scrolled past one after another */
+export const LIST_WINDOW_PAGES = 6;
+
+/** the window shared by every scrolling list */
+export const LIST_WINDOW = {
+  maxPages: LIST_WINDOW_PAGES,
+  // fresh a minute: the trip to an artist and back shows the same window
+  // without asking for it again
+  staleTime: 60_000,
+  // and kept half an hour, so the scroll it comes back to still fits
+  gcTime: 30 * 60_000,
+} as const;
+
+type ArtistsListSearch = Pick<LibraryV2Search, 'q' | 'sort' | 'monitored'> & {
+  includeSize?: boolean;
+} & LibraryV2ListFilters;
+
+/** #2548: the artists list, one page at a time as the user scrolls. same
+ *  endpoint and page size as before, only the next page is asked for */
+export function libraryV2ArtistsListQueryOptions(search: ArtistsListSearch) {
+  const keyOf = (page: number) => [
     ...LIBRARY_V2_QUERY_KEY,
     'artists',
     search.q,
     search.sort,
     search.monitored,
-    search.page,
+    page,
     Boolean(search.includeSize),
     search.letter ?? 'all',
     search.source ?? '',
@@ -2559,38 +2662,51 @@ export function libraryV2ArtistsQueryOptions(
     search.pctMax ?? '',
     search.credit ?? '',
   ];
-  return queryOptions({
-    queryKey,
-    queryFn: async () => {
-      const data = await fetchLibraryV2Artists(search);
-      rememberPage(queryKey, data);
+  const firstKey = keyOf(1);
+  return infiniteQueryOptions({
+    queryKey: [...firstKey.slice(0, 5), 'scroll', ...firstKey.slice(6)],
+    initialPageParam: 1,
+    queryFn: async ({ pageParam }) => {
+      const data = await fetchLibraryV2Artists({ ...search, page: pageParam });
+      if (pageParam === 1) rememberPage(firstKey, data);
       return data;
     },
-    // a fresh load paints the last list this browser saw, then refetches at
-    // once (updated at 0 = stale): cards in a frame, the real list right after
-    initialData: () => recallPage<ArtistsResponse>(queryKey),
+    getNextPageParam: nextListPage,
+    getPreviousPageParam: previousListPage,
+    ...LIST_WINDOW,
+    // a fresh load paints the last first page this browser saw, then refetches
+    // at once (updated at 0 = stale): cards in a frame, the real list right after
+    initialData: () => {
+      const first = recallPage<ArtistsResponse>(firstKey);
+      return first ? { pages: [first], pageParams: [1] } : undefined;
+    },
     initialDataUpdatedAt: 0,
   });
 }
 
-export function libraryV2AlbumsQueryOptions(
-  search: Pick<LibraryV2Search, 'q' | 'albumSort' | 'page' | 'monitored'> &
-    Pick<LibraryV2ListFilters, 'letter' | 'source' | 'review' | 'holiday'>,
-) {
-  return queryOptions({
+type AlbumsListSearch = Pick<LibraryV2Search, 'q' | 'albumSort' | 'monitored'> &
+  Pick<LibraryV2ListFilters, 'letter' | 'source' | 'review' | 'holiday'>;
+
+/** #2548: the albums list, a page at a time as the user scrolls */
+export function libraryV2AlbumsListQueryOptions(search: AlbumsListSearch) {
+  return infiniteQueryOptions({
     queryKey: [
       ...LIBRARY_V2_QUERY_KEY,
       'albums',
+      'scroll',
       search.q,
       search.albumSort,
       search.monitored,
-      search.page,
       search.letter ?? 'all',
       search.source ?? '',
       search.review ?? '',
       search.holiday ?? '',
     ],
-    queryFn: () => fetchLibraryV2Albums(search),
+    initialPageParam: 1,
+    queryFn: ({ pageParam }) => fetchLibraryV2Albums({ ...search, page: pageParam }),
+    getNextPageParam: nextListPage,
+    getPreviousPageParam: previousListPage,
+    ...LIST_WINDOW,
   });
 }
 
@@ -2681,13 +2797,30 @@ export async function editTrackFileTag(
   key: string,
   value: string,
   fileId?: number,
+  overrideLock = false,
 ): Promise<void> {
+  const payload: Record<string, unknown> = { key, value };
+  if (fileId != null) payload.file_id = fileId;
+  if (overrideLock) payload.override_lock = true;
   await lib2Json(
-    apiClient.post(`library/v2/tracks/${trackId}/file-tags/edit`, {
-      json: fileId == null ? { key, value } : { key, value, file_id: fileId },
-    }),
+    apiClient.post(`library/v2/tracks/${trackId}/file-tags/edit`, { json: payload }),
     'Failed to edit tag',
   );
+}
+
+export async function toggleTrackFileTagLock(
+  trackId: number,
+  key: string,
+  action: 'lock' | 'unlock',
+  fileId?: number,
+): Promise<string[]> {
+  const payload: Record<string, unknown> = { key, action };
+  if (fileId != null) payload.file_id = fileId;
+  const res = await lib2Json<Ok & { locked_fields?: string[] }>(
+    apiClient.post(`library/v2/tracks/${trackId}/file-tags/edit`, { json: payload }),
+    'Failed to update tag lock',
+  );
+  return res.locked_fields ?? [];
 }
 
 export function libraryV2TrackFileTagsQueryOptions(
@@ -2998,6 +3131,7 @@ export interface SourceSearchResult {
   matched_track_title?: string | null;
   track_count?: number | null;
   free_upload_slots?: number | null;
+  upload_speed?: number | null;
   queue_length?: number | null;
   quality_score?: number | null;
   // Album-result fields (when result_type === 'album'):
@@ -3017,6 +3151,10 @@ export interface SourceSearchResult {
   } | null;
   /** The download pipeline's verdict on this hit, for a library-entity search. */
   decision?: CandidateDecision;
+  /** The exact track a pasted Tidal/Qobuz/Deezer link names (#932, #2751). */
+  linked?: boolean;
+  /** Found by a failed download's own automatic search (its cached candidates). */
+  cached?: boolean;
 }
 
 /** Rank a search result's quality for sorting/picking (lossless hi-res >
@@ -3065,6 +3203,8 @@ export interface SourceSearchTarget {
   title?: string | null;
   album?: string | null;
   artists: string[];
+  /** The song's length, when known: each hit's Length is read against it. */
+  duration_ms?: number | null;
 }
 
 export interface SourceSearchResponse {
@@ -3073,27 +3213,67 @@ export interface SourceSearchResponse {
    *  without one, the queries an automatic download would ask. */
   queries: string[];
   target?: SourceSearchTarget;
+  /** Effective quality profile resolved server-side for task/wishlist searches. */
+  quality_profile_id?: number | null;
+  /** Why the song needs a hand: a failed download's error (#2751). */
+  note?: string;
+  /** The row's own title and artist (every credited artist joined): where
+   *  Edit search starts, so a retype is only what someone changed. */
+  edit?: TypedSearch;
+  /** The server searched a pasted link (its source, its exact track first). */
+  linked_query?: boolean;
 }
 
-/** Search one source. With no query a library entity is searched for by the
- *  server itself (its track and its release), and every hit carries the
- *  download pipeline's verdict. */
+/** An approved request held for an approver to pick its file (#2199). */
+export interface RequestPickRef {
+  profileId: number;
+  trackId: string;
+}
+
+/** The title/artist typed over a song's own, or a pasted link in `name`. */
+export interface TypedSearch {
+  name: string;
+  artist: string;
+}
+
+export interface SearchScopeRef {
+  downloadTaskId?: string;
+  wishlistTrackId?: string;
+  requestPick?: RequestPickRef;
+  typed?: TypedSearch;
+}
+
+/** Search one source. With no query a library entity, failed download task, or
+ *  wishlist track is searched for by the server itself, and every hit carries
+ *  the download pipeline's verdict. */
 export async function searchSources(
   query: string | undefined,
   source?: string,
   entity?: Lib2EntityRef,
+  scope?: SearchScopeRef,
 ): Promise<SourceSearchResponse> {
   const payload = await readJson<{
     results?: SourceSearchResult[];
     queries?: string[];
     target?: SourceSearchTarget;
+    quality_profile_id?: number | null;
+    note?: string;
+    edit?: TypedSearch;
+    linked_query?: boolean;
     error?: string;
   }>(
-    apiClient.post('search', {
+    // a held request is searched as its requester, behind its own route
+    apiClient.post(scope?.requestPick ? 'requests/music/pick/search' : 'search', {
       json: {
         ...(query ? { query } : {}),
         ...(source ? { source } : {}),
         ...lib2EntityFields(entity),
+        ...(scope?.downloadTaskId ? { download_task_id: scope.downloadTaskId } : {}),
+        ...(scope?.wishlistTrackId ? { wishlist_track_id: scope.wishlistTrackId } : {}),
+        ...(scope?.requestPick
+          ? { profile_id: scope.requestPick.profileId, track_id: scope.requestPick.trackId }
+          : {}),
+        ...(scope?.typed ? { name: scope.typed.name, artist: scope.typed.artist } : {}),
       },
       timeout: 90_000, // source search (Soulseek etc.) can take up to ~75s
     }),
@@ -3103,7 +3283,37 @@ export async function searchSources(
     results: payload.results ?? [],
     queries: payload.queries ?? (query ? [query] : []),
     ...(payload.target ? { target: payload.target } : {}),
+    ...(payload.quality_profile_id != null
+      ? { quality_profile_id: payload.quality_profile_id }
+      : {}),
+    ...(payload.note ? { note: payload.note } : {}),
+    ...(payload.edit ? { edit: payload.edit } : {}),
+    ...(payload.linked_query ? { linked_query: true } : {}),
   };
+}
+
+/** What a failed download's own automatic search found (#2751: shown at
+ *  once while the fresh search runs, as the old candidates window did). */
+export async function fetchTaskCandidates(taskId: string): Promise<SourceSearchResult[]> {
+  try {
+    const payload = await readJson<{ candidates?: Array<Record<string, unknown>> }>(
+      apiClient.get(`downloads/task/${encodeURIComponent(taskId)}/candidates`, {
+        timeout: 15_000,
+      }),
+    );
+    return (payload.candidates ?? [])
+      .filter((c) => c && c.username && c.filename)
+      .map(
+        (c) =>
+          ({
+            ...(c as object),
+            result_type: 'track',
+            cached: true,
+          }) as SourceSearchResult,
+      );
+  } catch {
+    return [];
+  }
 }
 
 export interface DownloadSearchSource {
@@ -3220,6 +3430,130 @@ export async function startSourceDownload(
   // A non-2xx with neither `blocked` nor `error` must still fail -- without
   // this, dropping throwHttpErrors turns every other server error into a
   // silent success.
+  if (payload.success === false) throw new Error(payload.message || 'Download was refused');
+}
+
+function taskCandidateFields(result: SourceSearchResult) {
+  return {
+    username: result.username,
+    filename: result.filename,
+    size: result.size ?? 0,
+    bitrate: result.bitrate ?? 0,
+    duration: result.duration ?? 0,
+    quality: result.quality ?? '',
+    free_upload_slots: result.free_upload_slots ?? 0,
+    upload_speed: result.upload_speed ?? 0,
+    queue_length: result.queue_length ?? 0,
+    artist: result.artist ?? '',
+    title: result.title ?? '',
+    album: result.album ?? result.album_title ?? '',
+  };
+}
+
+function decisionOverride(result: SourceSearchResult) {
+  const d = result.decision;
+  return d && !d.accepted ? { code: d.code, stage: d.stage } : undefined;
+}
+
+/** Retry a failed or not-found download task inside its own batch using a
+ *  result chosen in Interactive Search. Preserves batch totals, playlist
+ *  folder placement, and wishlist cleanup. */
+export async function retryDownloadTaskCandidate(
+  taskId: string,
+  result: SourceSearchResult,
+  options: DownloadOptions = {},
+): Promise<void> {
+  const payload = await readJson<{ success?: boolean; error?: string; message?: string }>(
+    apiClient.post(`downloads/task/${encodeURIComponent(taskId)}/download-candidate`, {
+      json: {
+        ...taskCandidateFields(result),
+        quality_check: options.qualityCheck !== false,
+        skip_acoustid: options.skipAcoustid === true,
+        override: decisionOverride(result),
+      },
+      timeout: 30_000,
+      throwHttpErrors: false,
+    }),
+  );
+  if (payload.error) throw new Error(payload.error);
+  if (payload.success === false) throw new Error(payload.message || 'Retry was refused');
+}
+
+/** Grab a specific track result for a wishlist row (e.g. opened from Review ->
+ *  "Wrong song") through the pinned wishlist download route. */
+export async function grabWishlistCandidate(
+  trackId: string,
+  result: SourceSearchResult,
+  options: DownloadOptions = {},
+  typed?: TypedSearch,
+): Promise<void> {
+  const payload = await readJson<{ success?: boolean; error?: string; message?: string }>(
+    apiClient.post('wishlist/inspect/download', {
+      json: {
+        track_id: trackId,
+        candidate: taskCandidateFields(result),
+        quality_check: options.qualityCheck !== false,
+        skip_acoustid: options.skipAcoustid === true,
+        override: decisionOverride(result),
+        // the pick downloads as what was searched for, not what the row said
+        ...typedFields(typed),
+      },
+      timeout: 30_000,
+      throwHttpErrors: false,
+    }),
+  );
+  if (payload.error) throw new Error(payload.error);
+  if (payload.success === false) throw new Error(payload.message || 'Download was refused');
+}
+
+const LINK_HOSTS =
+  /(^|\.)(tidal\.com|qobuz\.com|deezer\.com|deezer\.page\.link|soundcloud\.com|snd\.sc)$/i;
+
+/** A Tidal/Qobuz/Deezer/SoundCloud link pasted where the title goes: one
+ *  word on one of those hosts, with or without the scheme ("Mr.Blue/Sky" is
+ *  a title). The server says whether it searched it as one (linked_query). */
+export function isPastedLink(text: string): boolean {
+  const raw = text.trim();
+  if (!raw || /\s/.test(raw)) return false;
+  try {
+    const url = new URL(raw.includes('://') ? raw : `https://${raw}`);
+    return LINK_HOSTS.test(url.hostname) && url.pathname.length > 1;
+  } catch {
+    return false;
+  }
+}
+
+/** A retyped title/artist travels with a pick; a pasted link doesn't (it is
+ *  where the search looked, not what the song is called). */
+function typedFields(typed?: TypedSearch) {
+  if (!typed || isPastedLink(typed.name)) return {};
+  return { name: typed.name, artist: typed.artist };
+}
+
+/** Pick the file for a held request (#2199): it downloads into the
+ *  requester's library and the request moves on. */
+export async function grabRequestPickCandidate(
+  pick: RequestPickRef,
+  result: SourceSearchResult,
+  options: DownloadOptions = {},
+  typed?: TypedSearch,
+): Promise<void> {
+  const payload = await readJson<{ success?: boolean; error?: string; message?: string }>(
+    apiClient.post('requests/music/pick/download', {
+      json: {
+        profile_id: pick.profileId,
+        track_id: pick.trackId,
+        candidate: taskCandidateFields(result),
+        quality_check: options.qualityCheck !== false,
+        skip_acoustid: options.skipAcoustid === true,
+        override: decisionOverride(result),
+        ...typedFields(typed),
+      },
+      timeout: 30_000,
+      throwHttpErrors: false,
+    }),
+  );
+  if (payload.error) throw new Error(payload.error);
   if (payload.success === false) throw new Error(payload.message || 'Download was refused');
 }
 
@@ -3371,4 +3705,52 @@ export async function revertArtToOriginal(
   }>(apiClient.post(`${kind}/${id}/art/revert`, { throwHttpErrors: false }));
   if (!data.success) throw new Error(data.error || "Couldn't put the original back");
   return { restored: data.restored ?? 0, server_updated: Boolean(data.server_updated) };
+}
+
+// Phase 7: music tag batch history and one-click undo.
+
+export interface LibraryV2TagBatch {
+  batch_id: string;
+  label: string;
+  file_count: number;
+  created_at: string;
+  undone_at: string | null;
+}
+
+export async function fetchLibraryV2TagBatches(limit = 10): Promise<LibraryV2TagBatch[]> {
+  const payload = await readJson<Ok & { batches?: LibraryV2TagBatch[] }>(
+    apiClient.get('library/v2/tag-history/batches', {
+      searchParams: { limit: String(limit) },
+      throwHttpErrors: false,
+    }),
+  );
+  return payload.success && Array.isArray(payload.batches) ? payload.batches : [];
+}
+
+export async function undoLibraryV2TagBatch(batchId: string): Promise<{
+  batch_id: string;
+  restored_files: number;
+  restored_fields: number;
+  already_undone?: boolean;
+  errors: string[];
+}> {
+  const res = await lib2Json<
+    Ok & {
+      batch_id?: string;
+      restored_files?: number;
+      restored_fields?: number;
+      already_undone?: boolean;
+      errors?: string[];
+    }
+  >(
+    apiClient.post(`library/v2/tag-history/batches/${encodeURIComponent(batchId)}/undo`),
+    'Failed to undo tag batch',
+  );
+  return {
+    batch_id: res.batch_id ?? batchId,
+    restored_files: res.restored_files ?? 0,
+    restored_fields: res.restored_fields ?? 0,
+    already_undone: res.already_undone,
+    errors: res.errors ?? [],
+  };
 }

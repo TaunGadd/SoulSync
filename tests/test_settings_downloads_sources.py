@@ -84,9 +84,10 @@ def test_the_widget_has_somewhere_to_render_and_keeps_its_hook(view):
         assert "#download-chain-widget" in (_ROOT / reader).read_text(encoding="utf-8")
 
 
-def test_the_three_orders_share_one_list(view, model):
+def test_the_orders_share_one_list(view, model):
+    # music, video, audiobooks, and games since the games side
     kinds = model.split("export const CHAIN_KINDS", 1)[1].split("\n};", 1)[0]
-    assert re.findall(r"^  (\w+): \{$", kinds, re.M) == ["music", "video", "audiobooks"]
+    assert re.findall(r"^  (\w+): \{$", kinds, re.M) == ["music", "video", "audiobooks", "games"]
     assert view.count("<OrderList") == 1
     # the kind switch is a tablist over the one panel
     assert 'id="dlchain-tabs"' in view and 'panel="dlchain-panel"' in view
@@ -135,10 +136,10 @@ def test_a_row_says_where_it_sits_and_which_source_it_is(order, words):
 def test_the_logo_carries_the_row_and_nothing_is_an_emoji(words, view):
     look = words.split("export const SOURCE_LOOK", 1)[1].split("\n};", 1)[0]
     for source in ("soulseek", "youtube", "tidal", "qobuz", "hifi", "deezer_dl", "lidarr",
-                   "soundcloud", "torrent", "usenet", "extto", "prowlarr"):
+                   "soundcloud", "torrent", "usenet", "extto", "friend", "prowlarr"):
         assert re.search(rf"^  {source}: \{{", look, re.M), f"{source} has no look"
     # every one has a line icon for when there is no logo file
-    assert look.count("icon: '") == 12
+    assert look.count("icon: '") == 13
     # the dark marks are drawn white, in the order and under it alike
     for dark in ("tidal", "qobuz", "soundcloud"):
         block = look.split(f"  {dark}: {{", 1)[1].split("},", 1)[0]

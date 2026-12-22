@@ -217,6 +217,26 @@ function GroupTemplates({
 
 export const STEP_UP_CHOICES = [5, 10, 15, 30, 60];
 
+/** how long a sign-in lasts in the browser, in days (security.session_days,
+ *  core/security/session_lifetime.py). 0 is until the browser closes */
+export const SESSION_DAY_CHOICES = [0, 1, 7, 30, 90, 365];
+
+/** the choices, plus a saved value that isn't one of them (set in the
+ *  config file), so the select shows what is really saved */
+export function sessionDayChoices(saved: unknown): number[] {
+  if (typeof saved !== 'number' || SESSION_DAY_CHOICES.includes(saved)) {
+    return SESSION_DAY_CHOICES;
+  }
+  return [...SESSION_DAY_CHOICES, saved].sort((a, b) => a - b);
+}
+
+export function sessionDaysLabel(days: number): string {
+  if (days <= 0) return 'Until the browser closes';
+  if (days === 1) return '1 day';
+  if (days === 365) return '1 year';
+  return `${days} days`;
+}
+
 export function SecurityView({ store }: { store: SettingsStore }) {
   const settings = useSettings(store);
   const loads = useLoads(store);
@@ -701,6 +721,25 @@ export function SecurityView({ store }: { store: SettingsStore }) {
           </Row>
 
           <Row
+            label="Stay signed in for"
+            htmlFor="security-session-days"
+            help="Since the last visit. Closing the browser doesn't sign you out until then."
+            more="Until the browser closes is how it used to be. Signing out, or signing out everywhere, still ends it at once."
+          >
+            <Select
+              id="security-session-days"
+              value={String(loads && typeof sec.session_days === 'number' ? sec.session_days : 30)}
+              onChange={(event) => set('session_days', parseInt(event.target.value, 10))}
+            >
+              {sessionDayChoices(sec.session_days).map((d) => (
+                <option key={d} value={String(d)}>
+                  {sessionDaysLabel(d)}
+                </option>
+              ))}
+            </Select>
+          </Row>
+
+          <Row
             label="Share my connected accounts' playlists"
             htmlFor="security-share-connected-accounts"
             help="Off: someone who hasn't connected their own Spotify or Tidal is asked to, and never sees yours."
@@ -742,7 +781,7 @@ export function SecurityView({ store }: { store: SettingsStore }) {
             label="Sign in with OIDC"
             htmlFor="security-oidc-signin"
             help="A sign-in button for your own identity provider: Pocket ID, Authentik, Authelia, Keycloak or any other OpenID Connect provider."
-            more="SoulSync never sees passwords. Accounts are matched by the provider's account id, never by email, and nobody becomes an admin from a provider claim: to sign in as the admin, save these settings, then connect your own account below. New OIDC profiles start as the template below."
+            more="SoulSync never sees passwords. Accounts are matched by the provider's account id, never by email, and nobody becomes an admin from a provider claim unless you turn on Admins by group: to sign in as the admin, save these settings, then connect your own account below. New OIDC profiles start as the template below."
           >
             <Switch
               id="security-oidc-signin"
@@ -922,8 +961,8 @@ export function SecurityView({ store }: { store: SettingsStore }) {
                 sub
                 label="Admins by group"
                 htmlFor="security-oidc-admin-groups-enabled"
-                help="Off: nobody becomes an admin from the provider. On: someone in an admin group gets an admin profile the first time they sign in."
-                more="Only when their profile is made. A later sign-in never changes what a profile can do, and leaving the group doesn't remove admin: do that in People."
+                help="Off: nobody becomes an admin from the provider. On: someone in an admin group is made an admin when they sign in."
+                more="Checked at every sign-in, so someone added to the group later becomes an admin the next time they sign in. Whoever manages the group at your provider can make admins here. Leaving the group doesn't remove admin: do that in People."
               >
                 <Switch
                   id="security-oidc-admin-groups-enabled"

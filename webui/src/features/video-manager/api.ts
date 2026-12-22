@@ -102,17 +102,58 @@ export function fetchMatchingIds(
   return send<{ ids: number[]; truncated: boolean }>(`/api/video/manager/ids?${params}`);
 }
 
+export interface RenameChange {
+  file_id: number;
+  current: string;
+  expected: string;
+  /** both under the library folder, and which part changes (#2658, #2660) */
+  current_rel?: string;
+  expected_rel?: string;
+  change?: 'none' | 'folder' | 'name' | 'both' | 'case';
+  /** another file already sits at the new path: it is skipped, never overwritten */
+  collision?: boolean;
+}
+
+/** the one library a preview is scoped to, and the template its files get */
+export interface RenameLibrary {
+  id: number;
+  name: string;
+  /** no template of its own: the one in Settings > Naming */
+  inherited: boolean;
+  template: string;
+}
+
 export interface RenamePreview {
   files: number;
   to_rename: number;
   already_named: number;
   unreachable: number;
-  changes: { file_id: number; current: string; expected: string }[];
+  changes: RenameChange[];
   more: number;
+  library?: RenameLibrary | null;
+  /** files of these titles in other libraries, left alone (#2660) */
+  other_library?: number;
 }
 
-export function fetchRenamePreview(kind: TitleKind, ids: number[]): Promise<RenamePreview> {
-  return send<RenamePreview>(`/api/video/manager/rename-preview?kind=${kind}&ids=${ids.join(',')}`);
+/** ``videoLibrary``: only the titles' files in that library (#2660) */
+export function fetchRenamePreview(
+  kind: TitleKind,
+  ids: number[],
+  videoLibrary = '',
+): Promise<RenamePreview> {
+  const lib = videoLibrary ? `&video_library=${encodeURIComponent(videoLibrary)}` : '';
+  return send<RenamePreview>(
+    `/api/video/manager/rename-preview?kind=${kind}&ids=${ids.join(',')}${lib}`,
+  );
+}
+
+/** the files view's picked files, before anything moves */
+export function fetchFilesRenamePreview(
+  fileIds: number[],
+  videoLibrary = '',
+): Promise<RenamePreview> {
+  const lib = videoLibrary ? `&video_library=${encodeURIComponent(videoLibrary)}` : '';
+  return send<RenamePreview>(`/api/video/files/rename-preview?file_ids=${fileIds.join(',')}${lib}`);
 }
 
 export interface DeletePreview {
@@ -207,6 +248,37 @@ export interface TitleDetail {
   hands_off?: boolean;
 }
 
+/** an order TMDB keeps for a show besides its own (#2861) */
+export interface EpisodeGroup {
+  id: string;
+  name: string;
+  type_name: string;
+  seasons: number;
+  episodes: number;
+  description: string;
+}
+
+export interface PackNumbering {
+  current: { id: string; name: string } | null;
+  groups: EpisodeGroup[];
+  note?: string;
+}
+
+export function fetchPackNumbering(id: number): Promise<PackNumbering> {
+  return send<PackNumbering>(`/api/video/detail/show/${id}/pack-numbering`);
+}
+
+/** null puts the show's packs back on TMDB's own numbering */
+export function savePackNumbering(
+  id: number,
+  groupId: string | null,
+): Promise<{ current: { id: string; name: string } | null; episodes?: number }> {
+  return send(`/api/video/detail/show/${id}/pack-numbering`, {
+    method: 'PUT',
+    body: JSON.stringify({ group_id: groupId }),
+  });
+}
+
 export function fetchTitleDetail(kind: TitleKind, id: number): Promise<TitleDetail> {
   return send<TitleDetail>(`/api/video/detail/${kind}/${id}`);
 }
@@ -282,6 +354,10 @@ export interface MoveTarget {
   libraryId: number;
   /** absent for the library's primary folder */
   folder?: string;
+  /** only these files of the title: one copy, the others stay (#2656) */
+  fileIds?: number[];
+  /** the title takes the destination library's quality profile */
+  adoptProfile?: boolean;
 }
 
 export async function fetchLibraries(kind: TitleKind): Promise<LibraryRef[]> {
@@ -301,6 +377,11 @@ export interface MovePreview {
   free_bytes: number | null;
   enough_room: boolean;
   moves: { from: string; to: string }[];
+  /** hardlinked files (a torrent may still seed them) crossing to another
+   *  drive: the copy there is not linked any more. a move on one drive keeps it */
+  links_broken?: number;
+  /** the destination library's own quality profile, when it has one */
+  profile?: { id: number; name: string } | null;
 }
 
 export function fetchMovePreview(
@@ -315,6 +396,7 @@ export function fetchMovePreview(
     ids: ids.join(','),
   });
   if (target.folder) params.set('folder', target.folder);
+  if (target.fileIds?.length) params.set('file_ids', target.fileIds.join(','));
   if (byHand) params.set('by_hand', '1');
   return send<MovePreview>(`/api/video/manager/move-preview?${params}`);
 }

@@ -15,11 +15,14 @@
 
 import { useEffect, useState } from 'react';
 
+import { offerRemovedFolder } from '@/routes/tools/-removed-folders.api';
+
 import type { SettingsStore } from '../settings-store';
 
 import { Btn, Card, NumberField, Row, SectionLabel, Segmented, Switch, TextField } from '../ui';
 import s from '../ui/settings.module.css';
 import { audiobooksPath } from './library-audiobooks';
+import { BestCopySection } from './library-best-copy';
 import {
   FolderRows,
   LibPath,
@@ -32,6 +35,7 @@ import {
   useSettings,
 } from './library-card';
 import { ServerFoldersSection } from './library-coverage';
+import { ExtraLibraries } from './library-extra';
 import { FolderWatchSection } from './library-folder-watch';
 import { LidarrImport } from './library-lidarr-import';
 import { SecondaryLibrary, withSecondaryFolder } from './library-secondary';
@@ -166,6 +170,30 @@ export function MusicFolders({ store }: { store: SettingsStore }) {
   }, [loads]); // eslint-disable-line react-hooks/exhaustive-deps
   const saveList = (key: string, rows: string[]) =>
     store.set('library', key, rows.map((r) => r.trim()).filter(Boolean));
+  // a library card's folder joins the additional music libraries (#2473)
+  const libraryFolder = (path: string, replaces: string | null) => {
+    // the saved list, not this page's rows: on a load the card can ask
+    // before the rows are filled in, and saving those would drop folders
+    const saved = (store.getState().settings.library?.music_paths as string[] | undefined) || [];
+    const rows = saved.map((r) => String(r).trim()).filter(Boolean);
+    const { next, added } = withSecondaryFolder(rows, path, replaces);
+    if (next.length !== rows.length || next.some((r, i) => r !== rows[i])) {
+      setMusic(next);
+      saveList('music_paths', next);
+    }
+    return added;
+  };
+
+  const musicRows = (rows: string[]) => {
+    setMusic(rows);
+    saveList('music_paths', rows);
+    // a folder taken out (or retyped) leaves the read-only list too
+    const kept = readOnly.filter((p) => rows.map((r) => r.trim()).includes(p));
+    if (kept.length !== readOnly.length) {
+      setReadOnly(kept);
+      saveList('read_only_paths', kept);
+    }
+  };
 
   // the install default warns on the field it is about (bare metal only)
   const defaultOut = isInstallDefault(transfer);
@@ -268,6 +296,8 @@ export function MusicFolders({ store }: { store: SettingsStore }) {
       </Card>
 
       <FolderWatchSection store={store} />
+
+      <BestCopySection />
 
       <SectionLabel title="Other folders" />
       <Card>
@@ -386,15 +416,13 @@ export function MusicFolders({ store }: { store: SettingsStore }) {
             id="music-paths-list"
             shown={loads > 0}
             rows={music}
-            onRows={(rows) => {
-              setMusic(rows);
-              saveList('music_paths', rows);
-              // a folder taken out (or retyped) leaves the read-only list too
-              const kept = readOnly.filter((p) => rows.map((r) => r.trim()).includes(p));
-              if (kept.length !== readOnly.length) {
-                setReadOnly(kept);
-                saveList('read_only_paths', kept);
-              }
+            onRows={musicRows}
+            onRemove={(rows) => {
+              // a folder taken out on purpose: its records can be checked (#2827)
+              const left = rows.map((r) => r.trim());
+              const gone = music.map((r) => r.trim()).filter((p) => p && !left.includes(p));
+              musicRows(rows);
+              for (const path of gone) void offerRemovedFolder(path, () => store.flush());
             }}
             rowControl={(value) => {
               const path = value.trim();
@@ -444,22 +472,9 @@ export function MusicFolders({ store }: { store: SettingsStore }) {
 
       <LidarrImport />
 
-      <SecondaryLibrary
-        store={store}
-        onFolder={(path, replaces) => {
-          // the saved list, not this page's rows: on a load the card can ask
-          // before the rows are filled in, and saving those would drop folders
-          const saved =
-            (store.getState().settings.library?.music_paths as string[] | undefined) || [];
-          const rows = saved.map((r) => String(r).trim()).filter(Boolean);
-          const { next, added } = withSecondaryFolder(rows, path, replaces);
-          if (next.length !== rows.length || next.some((r, i) => r !== rows[i])) {
-            setMusic(next);
-            saveList('music_paths', next);
-          }
-          return added;
-        }}
-      />
+      <SecondaryLibrary store={store} onFolder={libraryFolder} />
+
+      <ExtraLibraries store={store} onFolder={libraryFolder} />
 
       {/* every music folder the media server has, and whether SoulSync scans
           it (library-coverage.tsx). "Add as a library folder" adds a row to

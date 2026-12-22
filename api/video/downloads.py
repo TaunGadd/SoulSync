@@ -186,6 +186,39 @@ def _annotate_libraries(db, rows) -> None:
         logger.debug("download library names failed", exc_info=True)
 
 
+def _hardlink_download_dirs() -> list:
+    """the folders torrents land in, as SoulSync sees them: the local side
+    of each download path mapping (#2763). Best effort"""
+    out = []
+    try:
+        from core.acquisition.path_health import MAPPINGS_KEY, NEUTRAL_MAPPINGS_KEY
+        from core.settings import config_manager
+        for key in (NEUTRAL_MAPPINGS_KEY, MAPPINGS_KEY):
+            raw = config_manager.get(key, None) or []
+            for m in (raw if isinstance(raw, (list, tuple)) else [raw]):
+                if isinstance(m, dict) and m.get("to"):
+                    out.append(str(m["to"]))
+    except Exception:   # noqa: BLE001 - the check still runs on what it has
+        logger.debug("reading the path mappings for the hardlink check failed", exc_info=True)
+    return out
+
+
+def _hardlink_library_dirs(db) -> list:
+    """every video library folder a torrent can land in: the main ones, the
+    4K ones, the additional ones and each custom library (#2763)"""
+    out = [db.get_setting(k) for k in ("movies_path", "tv_path", "anime_path")]
+    try:
+        from core.video.library_roots import (ADDITIONAL_KEYS, additional_paths,
+                                              custom_library_paths, four_k_path)
+        out += [four_k_path(db, kind) for kind in ("movie", "episode")]
+        for key in ADDITIONAL_KEYS:
+            out += list(additional_paths(db, key))
+        out += list(custom_library_paths(db))
+    except Exception:   # noqa: BLE001 - the main folders still get checked
+        logger.debug("listing the video libraries for the hardlink check failed", exc_info=True)
+    return out
+
+
 def _target_for(db, kind, body) -> str:
     """The library folder a download of this title is filed in: a library
     picked for the title by hand, else the anime folder by the show's routing
@@ -650,12 +683,20 @@ def _format_strategy_query(search_type: str, query: str, extra: list) -> str:
     return ("%s: %s %s" % (search_type, query, params)).strip()
 
 
+def _search_words(text):
+    from core.video.slskd_search import search_words
+    return search_words(text)
+
+
 def custom_query(body):
     """The words the user typed into manual search, or None to search the
     usual way (#2121). Like Prowlarr's own search box: run as typed, one text
     query, no ids or structured search added. Capped so it stays a query."""
+    from core.video.slskd_search import search_words
     body = body if isinstance(body, dict) else {}
-    q = " ".join(str(body.get("query") or "").split())[:200]
+    # the words as typed, minus punctuation no release name carries: a typed
+    # "Avengers: Endgame" finds what "Avengers Endgame" does (#2504)
+    q = search_words(body.get("query"))[:200]
     return q or None
 
 
@@ -768,7 +809,7 @@ def _torrent_lane_hits(body, scope, title, want_season, want_episode, source):
     if source == "torrent":
         from core.video.extto_search import extto_search
         try:
-            eres = extto_search(typed or title, limit=25, timeout=EXTTO_PAGE_TIMEOUT_SECONDS,
+            eres = extto_search(typed or _search_words(title), limit=25, timeout=EXTTO_PAGE_TIMEOUT_SECONDS,
                                 resolve_magnets=False, max_candidates=1)
         except Exception as exc:   # noqa: BLE001 - one half must not sink the lane
             eres = {"configured": True, "error": str(exc), "hits": []}
@@ -807,7 +848,7 @@ def _evaluate_hits(raw, profile, scope, want_season, want_episode, blocked=None,
     covers and how much of it you have (``cover``)."""
     from core.video.custom_formats import load_formats
     from core.video.release_parse import parse_release, search_title
-    from core.video.release_rank import apply_formats, rank_values, sort_ranked
+    from core.video.release_rank import apply_formats, indexer_line, rank_values, scope_fit, sort_by_scope
     from core.video.quality_eval import evaluate_release
     # Custom formats (P3): loaded once per evaluation batch; scored per hit
     # under THIS profile's overrides. Failure = no formats, never a 500.
@@ -827,6 +868,12 @@ def _evaluate_hits(raw, profile, scope, want_season, want_episode, blocked=None,
         except Exception:   # noqa: BLE001 - filtering is an assist, never a 500
             blocked = blocked or frozenset()
             blocked_users = blocked_users or frozenset()
+    # a show with one season: a series search takes that season's pack as
+    # the whole show (Chernobyl.S01.COMPLETE)
+    only_season = None
+    if scope == "series" and isinstance(census, dict):
+        seasons = {k[0] for k in census if isinstance(k, tuple) and k and k[0] >= 1}
+        only_season = next(iter(seasons)) if len(seasons) == 1 else None
     results = []
     for hit in raw:
         parsed = parse_release(_parse_text(hit))
@@ -846,7 +893,8 @@ def _evaluate_hits(raw, profile, scope, want_season, want_episode, blocked=None,
                                    want_episode=hit_episode, size_gb=size_gb, want_year=want_year,
                                    want_title=want_title, want_date=want_date,
                                    want_absolute=want_absolute, seeders=seeders,
-                                   want_alt=want_alt, pack_episode_count=pack_episode_count)
+                                   want_alt=want_alt, pack_episode_count=pack_episode_count,
+                                   only_season=only_season)
         # Custom formats: matched formats ADD their (per-profile) score, ranked
         # right after quality; a summed score under the profile's floor
         # hard-rejects (Radarr's min custom format score). release_rank is the
@@ -877,7 +925,15 @@ def _evaluate_hits(raw, profile, scope, want_season, want_episode, blocked=None,
         avail = hit.get("availability")
         if avail is None:
             avail = hit.get("seeders") if hit.get("seeders") is not None else (hit.get("peers") or 0)
-        rank = rank_values(verdict, avail, hit.get("size_bytes") or 0)
+        rank = rank_values(verdict, avail, hit.get("size_bytes") or 0, hit.get("indexer_priority"))
+        # a pack search ranks the pack you asked for over single episodes (#2748)
+        fit = scope_fit(parsed, scope, want_season)
+        breakdown = list(verdict.get("breakdown") or [])
+        prio_line = indexer_line(hit.get("indexer_priority"))
+        if prio_line:
+            breakdown.append(prio_line)
+        if fit is not None:
+            breakdown.insert(0, {"group": "scope", "points": 0, "label": _fit_label(parsed, scope, fit)})
         results.append({
             "title": hit.get("title"), "size_gb": size_gb, "size_bytes": hit.get("size_bytes") or 0,
             "seeders": hit.get("seeders"), "peers": hit.get("peers"),
@@ -893,7 +949,7 @@ def _evaluate_hits(raw, profile, scope, want_season, want_episode, blocked=None,
             "format_score": fscore, "formats": fnames,
             # why it ranks where it does: every factor and its points, and the
             # compared values in order (release_rank.rank_values)
-            "breakdown": verdict.get("breakdown") or [], "rank": rank,
+            "breakdown": breakdown, "rank": rank, "scope_fit": fit,
             "resolution": parsed.get("resolution"), "source": parsed.get("source"),
             "codec": parsed.get("codec"), "hdr": parsed.get("hdr"),
             "audio": parsed.get("audio"), "group": parsed.get("group"),
@@ -906,6 +962,7 @@ def _evaluate_hits(raw, profile, scope, want_season, want_episode, blocked=None,
             "download_url": hit.get("download_url"), "magnet_uri": hit.get("magnet_uri"),
             "protocol": hit.get("protocol"),
             "indexer_id": hit.get("indexer_id"), "guid": hit.get("guid"),
+            "indexer_priority": hit.get("indexer_priority"),
             # Where the release LIVES, for sources whose magnet costs an extra fetch
             # (EXT.to). Without it every EXT.to hit rendered as "Result only" and had
             # nothing a grab could resolve from.
@@ -931,9 +988,10 @@ def _evaluate_hits(raw, profile, scope, want_season, want_episode, blocked=None,
             "is_season_pack": bool(parsed.get("is_season_pack")),
             "is_series_pack": bool(parsed.get("is_series_pack")),
         })
-    # accepted first, then quality, custom formats, tie-breaks, availability,
-    # bigger file (core/video/release_rank).
-    results = sort_ranked(results)
+    # accepted first, then (in a pack search) the pack over single episodes,
+    # then quality, custom formats, tie-breaks, availability, bigger file
+    # (core/video/release_rank).
+    results = sort_by_scope(results)
     for r in results:
         r.pop("_avail", None)
     # Keep every accepted release, but cap the greyed-out rejects — the structured
@@ -947,6 +1005,18 @@ def _evaluate_hits(raw, profile, scope, want_season, want_episode, blocked=None,
         for r in out:
             r["cover"] = _coverage(r, census)
     return out
+
+
+def _fit_label(parsed, scope, fit) -> str:
+    """the "why this rank" line for a pack search's shape (#2748)"""
+    if scope == "series":
+        return ("Complete series: what you searched for" if fit == 2 else
+                "A season pack: below complete-series packs" if fit == 1 else
+                "A single episode: below every pack")
+    return ("Season pack: what you searched for" if fit == 2 else
+            "Holds this season among others: below season packs" if fit == 1 else
+            "A single episode: below season packs" if parsed.get("episode") is not None else
+            "Not this season's pack")
 
 
 def _manual_results(raw, profile, scope, want_season, want_episode, body) -> dict:
@@ -1132,8 +1202,10 @@ def register_routes(bp):
         from core.video.download_config import save as save_source
         db = get_video_db()
         body = request.get_json(silent=True) or {}
-        from core.video.library_roots import ADDITIONAL_KEYS, HOME_KEY, home_paths, normalize_paths
+        from core.video.library_roots import ADDITIONAL_KEYS, FOUR_K_KEYS, HOME_KEY, home_paths, normalize_paths
         import json
+        folders_before = {k: db.get_setting(k) for k in
+                          (*_PATH_KEYS, *ADDITIONAL_KEYS, *(x for pair in FOUR_K_KEYS.values() for x in pair))}
         try:
             extras = {key: normalize_paths(body[key]) for key in (*ADDITIONAL_KEYS, HOME_KEY) if key in body}
         except ValueError as exc:
@@ -1158,6 +1230,11 @@ def register_routes(bp):
             from core.settings import config_manager
             config_manager.set(_SHARED_DOWNLOAD_KEY, (str(body.get("download_path") or "")).strip())
         save_source(db, body)         # download_mode + hybrid_order (validated)
+        # a library folder really changed: which library each file sits in
+        # follows (#2501). the page posts every key each save, so compare
+        if any(db.get_setting(k) != was for k, was in folders_before.items()):
+            from core.video.libraries import attribute_files
+            attribute_files(db)
         return jsonify({"status": "saved"})
 
     # ── import lists (arr-parity P6). Nested under /downloads/config so the
@@ -1370,6 +1447,47 @@ def register_routes(bp):
     def video_downloads_blocklist_clear():
         from . import get_video_db
         return jsonify({"success": True, "removed": get_video_db().clear_video_blocklist()})
+
+    # ── the grab guards (#2838, core/video/acq_guard.py) ─────────────────────
+    @bp.route("/downloads/guard", methods=["GET"])
+    def video_downloads_guard():
+        """the breaker's pause, each wished item's attempts (stopped ones say
+        why), and the finished downloads parked for an import retry"""
+        from . import get_video_db
+        from core.video import acq_guard
+        return jsonify({"success": True, **acq_guard.overview(get_video_db())})
+
+    @bp.route("/downloads/guard/resume", methods=["POST"])
+    def video_downloads_guard_resume():
+        """automatic video grabs start again after the breaker paused them"""
+        from . import get_video_db
+        from core.video import acq_guard
+        acq_guard.resume(get_video_db())
+        return jsonify({"success": True})
+
+    @bp.route("/downloads/guard/blocklist", methods=["GET"])
+    def video_downloads_guard_blocklist():
+        """the releases already grabbed for one wished item (?wish_key=)"""
+        from . import get_video_db
+        from core.video import acq_guard
+        key = str(request.args.get("wish_key") or "").strip()
+        if not key:
+            return jsonify({"success": False, "error": "wish_key is required"}), 400
+        return jsonify({"success": True, "items": acq_guard.wish_blocklist(get_video_db(), key)})
+
+    @bp.route("/downloads/guard/reset", methods=["POST"])
+    def video_downloads_guard_reset():
+        """a fresh attempt budget for one wished item. Body: {wish_key,
+        clear_blocklist?} (clear_blocklist also lets it grab the releases
+        it already tried)"""
+        from . import get_video_db
+        from core.video import acq_guard
+        body = request.get_json(silent=True) or {}
+        key = str(body.get("wish_key") or "").strip()
+        if not key:
+            return jsonify({"success": False, "error": "wish_key is required"}), 400
+        acq_guard.reset(get_video_db(), [key], clear_blocklist=bool(body.get("clear_blocklist")))
+        return jsonify({"success": True})
 
     @bp.route("/downloads/history", methods=["GET"])
     def video_downloads_history():
@@ -1789,6 +1907,38 @@ def register_routes(bp):
         body = request.get_json(silent=True) or {}
         return jsonify(save(get_video_db(), body))
 
+    @bp.route("/organization/hardlinks", methods=["GET"])
+    def video_organization_hardlinks():
+        """what the last torrent import did: hardlinked, or copied and why (#2763)"""
+        from . import get_video_db
+        from core.video.hardlinks import last_result
+        return jsonify({"success": True, "last": last_result(get_video_db())})
+
+    @bp.route("/organization/hardlinks/check", methods=["POST"])
+    def video_organization_hardlinks_check():
+        """make a real hardlink from each download folder into each library
+        folder and report it (#2763). Body: {download_dir?} adds a folder to
+        test, as SoulSync sees it"""
+        from . import get_video_db
+        from core.video import hardlinks
+        db = get_video_db()
+        body = request.get_json(silent=True) or {}
+        downloads = [body.get("download_dir")] if body.get("download_dir") else []
+        last = hardlinks.last_result(db) or {}
+        downloads.append(last.get("download_dir"))
+        downloads.extend(_hardlink_download_dirs())
+        pairs = hardlinks.pairs_to_check(downloads, _hardlink_library_dirs(db))
+        if not pairs:
+            return jsonify({"success": False, "results": [],
+                            "error": "No download folder to test yet. Type the folder your torrent "
+                                     "client saves to (as SoulSync sees it), or import a torrent first."})
+        results = [hardlinks.check(d, lib) for d, lib in pairs]
+        ok = all(r["ok"] for r in results)
+        if ok:
+            # every folder links: the copied-not-linked warning clears
+            hardlinks.remember_check(db, results[0])
+        return jsonify({"success": True, "ok": ok, "results": results})
+
     @bp.route("/downloads/evaluate", methods=["POST"])
     def video_quality_evaluate():
         """Judge a video file the user already owns against their quality profile —
@@ -1936,7 +2086,7 @@ def register_routes(bp):
             raw, live = sres["hits"], True
         elif source == "extto":
             from core.video.extto_search import extto_search
-            eres = extto_search(custom_query(body) or title, limit=25, timeout=EXTTO_PAGE_TIMEOUT_SECONDS,
+            eres = extto_search(custom_query(body) or _search_words(title), limit=25, timeout=EXTTO_PAGE_TIMEOUT_SECONDS,
                                  resolve_magnets=False, max_candidates=1)
             if not eres.get("configured"):
                 return jsonify({"scope": scope, "results": [], "queries": queries, "error": "EXT.to requires FlareSolverr — set flaresolverr.url."})
@@ -1994,7 +2144,7 @@ def register_routes(bp):
         profile, _pid = _profile_for_request(get_video_db(), body)
         if source == "extto":
             from core.video.extto_search import extto_search
-            eres = extto_search(typed or title, limit=25, timeout=EXTTO_PAGE_TIMEOUT_SECONDS,
+            eres = extto_search(typed or _search_words(title), limit=25, timeout=EXTTO_PAGE_TIMEOUT_SECONDS,
                                  resolve_magnets=False, max_candidates=1)
             if not eres.get("configured"):
                 return jsonify({"queries": queries, "error": "EXT.to requires FlareSolverr — set flaresolverr.url."})
@@ -2147,9 +2297,27 @@ def register_routes(bp):
             # the client instance, save path and category of the library it
             # files into (#2029, #2336)
             route = client_routing(db, target, body.get("kind"), source)
+            from core.video import download_ignore
+            on_ignore_list = download_ignore.matches(
+                download_ignore.load(db),
+                names=(body.get("release_title"), body.get("filename"), body.get("title")),
+                trackers=(body.get("username"), body.get("indexer")), category=route.get("category"))
             res = grab(source, body.get("download_url"), fallback_magnet=body.get("magnet_uri"),
+                       **({"refuse_unsafe": False} if on_ignore_list else {}),
                        **{k: route[k] for k in ("category", "save_path", "client_id") if route.get(k)})
             if not res.get("ok"):
+                if res.get("unsafe"):
+                    # a program or shortcut in the .torrent (#2502): never pick it again
+                    try:
+                        db.add_video_blocklist({
+                            "kind": common.get("kind"), "title": common.get("title"),
+                            "media_id": common.get("media_id"), "media_source": common.get("media_source"),
+                            "season_number": ctx.get("season"), "episode_number": ctx.get("episode"),
+                            "username": body.get("username"),
+                            "filename": body.get("release_title") or body.get("filename") or body.get("title"),
+                            "release_title": common.get("release_title"), "reason": res.get("error")})
+                    except Exception:   # noqa: BLE001 - an assist, never the answer
+                        logger.debug("unsafe release blocklist write failed", exc_info=True)
                 return jsonify({"ok": False, "error": res.get("error") or "The download client refused it."}), 502
             dl_id = _add_client_row(db, common, body, source, res["ref"], route)
         _grab_started(common, ctx, source)
@@ -2225,7 +2393,9 @@ def register_routes(bp):
 
         Body: {source: torrent|usenet, client_ref, kind: movie|show, title, year,
         media_id, media_source, poster_url, release_title, size_bytes,
-        search_ctx: {scope: movie|episode|season, title, year, season, episode}}.
+        search_ctx: {scope: movie|episode|season|series, title, year, season, episode}}.
+        a series (the whole show) is a pack with no season: the import maps
+        every file to its episode by its name (#2755).
         Writes the same row a grab writes, so the monitor imports it when the
         client says it is done, and a failure is handled like any grab's.
         """
@@ -2256,7 +2426,7 @@ def register_routes(bp):
 
         # already followed: a second match would make a second row importing the
         # same files
-        for existing in db.list_video_downloads(limit=500):
+        for existing in db.list_video_downloads(limit=500, include_cleared=True):
             if (str(existing.get("client_ref") or "").lower() == client_ref.lower()
                     and str(existing.get("status") or "").lower()
                     not in ("failed", "import_failed", "cancelled")):
@@ -2295,12 +2465,16 @@ def register_routes(bp):
 
         ctx = body.get("search_ctx") if isinstance(body.get("search_ctx"), dict) else {}
         picks = []
-        if kind == "show" and ctx.get("scope") == "season":
+        if kind == "show" and ctx.get("scope") in ("season", "series"):
             # one row per episode, like a pack grab; files that aren't an
-            # episode (samples, extras) are left alone
+            # episode (samples, extras) are left alone. a season keeps to its
+            # season, a whole show takes every episode its names carry (#2755)
+            want = ctx.get("season") if ctx.get("scope") == "season" else None
             for f in files:
                 parsed = parse_release(_os.path.basename(str(f["filename"]).replace("\\", "/")))
                 if parsed.get("season") is None or parsed.get("episode") is None:
+                    continue
+                if want not in (None, "") and str(parsed["season"]) != str(want):
                     continue
                 picks.append((f, {**ctx, "scope": "episode", "season": parsed["season"],
                                   "episode": parsed["episode"]}))
@@ -2570,7 +2744,7 @@ def register_routes(bp):
                             "error": "Only an admin can cancel a download someone else started."}), 403
         if dl["status"] in ("completed", "failed", "cancelled"):
             return jsonify({"ok": True, "already": True})
-        if dl.get("source") in ("torrent", "usenet"):
+        if dl.get("source") in ("torrent", "usenet", "friend"):
             # the client kept downloading a cancelled grab to the end, and
             # nothing would ever import it. unfinished, so its files go too
             from core.video.client_grab import remove as remove_client_job
@@ -2661,7 +2835,7 @@ def register_routes(bp):
                     blocked += 1
 
             if delete_files:
-                if dl.get("source") in ("torrent", "usenet") and dl.get("client_ref"):
+                if dl.get("source") in ("torrent", "usenet", "friend") and dl.get("client_ref"):
                     try:
                         from core.video.client_grab import remove as remove_client_job
                         remove_client_job(dl.get("source"), dl.get("client_ref"), delete_files=True,
@@ -2752,9 +2926,14 @@ def register_routes(bp):
                 cleared = db.clear_failed_video_downloads(include_import_failed=inc_imp)
                 return jsonify({"cleared": cleared, "files_deleted": files_deleted, "blocked": blocked})
             return jsonify({"cleared": db.clear_failed_video_downloads(include_import_failed=inc_imp)})
+        # a torrent still seeding toward a goal is hidden, not forgotten:
+        # the sweep still removes it from the client once the goal is met (#2825)
+        from core.downloads import seed_rules
+        from core.video import download_config
+        keep = seed_rules.any_goal_set(download_config.load(db))
         if scope == "everything":
-            return jsonify({"cleared": db.clear_everything_video_downloads()})
-        return jsonify({"cleared": db.clear_finished_video_downloads()})
+            return jsonify({"cleared": db.clear_everything_video_downloads(keep_seeding=keep)})
+        return jsonify({"cleared": db.clear_finished_video_downloads(keep_seeding=keep)})
 
     @bp.route("/downloads/youtube-quality", methods=["GET"])
     def video_youtube_quality():

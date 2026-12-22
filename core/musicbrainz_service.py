@@ -2029,7 +2029,7 @@ class MusicBrainzService:
             return None
         try:
             data = self.mb_client.get_artist(
-                mbid, includes=['aliases'], raise_on_error=True)
+                mbid, includes=['aliases', 'artist-rels'], raise_on_error=True)
         except Exception as e:
             logger.debug("resolve_artist_aliases: get_artist(%s) raised: %s", mbid, e)
             return None
@@ -2067,7 +2067,51 @@ class MusicBrainzService:
                 continue
             _add(entry.get('name'))
             _add(entry.get('sort-name'))
+
+        # the same person under another artist entry (#2757): musicbrainz
+        # links a person's performance names with "is person" ("performs
+        # as" / "performance name of"), not as aliases, so Lena Chappelle is
+        # a linked artist of Lena Raine. either direction is the same person;
+        # other relations (member of band) stay out
+        for rel in data.get('relations') or []:
+            if not isinstance(rel, dict) or rel.get('type') != 'is person':
+                continue
+            other = rel.get('artist')
+            if isinstance(other, dict):
+                _add(other.get('name'))
         return cleaned
+
+    def resolve_artist_aliases_detailed(self, mbid: str) -> Optional[list]:
+        """Fetch structured MusicBrainz aliases preserving ``locale``, ``primary``,
+        ``type``, and ``sort-name`` for script/language selection (Phase 10).
+
+        Returns a list of dicts or None if MusicBrainz did not answer.
+        """
+        if not mbid:
+            return None
+        try:
+            data = self.mb_client.get_artist(
+                mbid, includes=['aliases'], raise_on_error=True)
+        except Exception as e:
+            logger.debug("resolve_artist_aliases_detailed: get_artist(%s) raised: %s", mbid, e)
+            return None
+        if not data:
+            return None
+        detailed = []
+        for entry in data.get('aliases') or []:
+            if not isinstance(entry, dict):
+                continue
+            name = str(entry.get('name') or '').strip()
+            if not name:
+                continue
+            detailed.append({
+                'name': name,
+                'sort-name': str(entry.get('sort-name') or '').strip() or None,
+                'locale': str(entry.get('locale') or '').strip() or None,
+                'primary': bool(entry.get('primary')),
+                'type': str(entry.get('type') or '').strip() or None,
+            })
+        return detailed
 
     def update_artist_aliases(self, artist_id: int, aliases: list) -> None:
         """Persist the alias list to ``lib2_artists.aliases`` as a JSON array.
@@ -2303,8 +2347,10 @@ class MusicBrainzService:
             if conn:
                 conn.close()
 
-    def update_wishlist_release_group(self, wishlist_id: int, release_group_mbid: Optional[str], status: str):
-        """Store a wishlist row's matched release group and match status."""
+    def update_wishlist_release_group(self, wishlist_id: int, release_group_mbid: Optional[str], status: str) -> bool:
+        """Store a wishlist row's matched release group and match status.
+        True once it is committed; False when the write failed (rolled back),
+        so the caller doesn't call a match it couldn't save done (#2601)."""
         conn = None
         try:
             conn = self.db._get_connection()
@@ -2316,10 +2362,15 @@ class MusicBrainzService:
                 WHERE id = ?
             """, (release_group_mbid, status, datetime.now(), wishlist_id))
             conn.commit()
+            return True
         except Exception as e:
             logger.error(f"Error updating release group for wishlist row {wishlist_id}: {e}")
             if conn:
-                conn.rollback()
+                try:
+                    conn.rollback()
+                except Exception:  # noqa: BLE001 - the write already failed; say so below
+                    logger.debug("wishlist release group rollback failed", exc_info=True)
+            return False
         finally:
             if conn:
                 conn.close()

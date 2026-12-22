@@ -32,6 +32,8 @@ export interface VideoListParams {
   page: number;
   /** #2029: only what files into this video library (0 / undefined = every one). */
   library?: number;
+  /** #2517: an admin's view of every profile's wishlist, each title once. */
+  everyone?: boolean;
 }
 
 export type VideoListItem = VideoMovieItem | VideoShowItem;
@@ -67,6 +69,7 @@ export function videoWishlistListQueryOptions(profileId: number, p: VideoListPar
       p.sort,
       p.page,
       p.library || 0,
+      p.everyone ? 'everyone' : 'mine',
     ] as const,
     queryFn: () => {
       const searchParams = {
@@ -75,6 +78,7 @@ export function videoWishlistListQueryOptions(profileId: number, p: VideoListPar
         page: p.page,
         limit: VIDEO_PAGE_SIZE,
         ...(p.library && p.media !== 'youtube' ? { video_library: p.library } : {}),
+        ...(p.everyone && p.media !== 'youtube' ? { everyone: 1 } : {}),
       };
       return p.media === 'youtube'
         ? readJson<VideoWishlistResponse<VideoShowItem>>(
@@ -95,11 +99,20 @@ export function videoWishlistListQueryOptions(profileId: number, p: VideoListPar
 }
 
 /** Movies + shows + episodes + YouTube in one call: the tab counts. */
-export function videoWishlistCountsQueryOptions(profileId: number) {
+export function videoWishlistCountsQueryOptions(profileId: number, everyone = false) {
   return queryOptions({
-    queryKey: [...VIDEO_WISHLIST_QUERY_KEY, 'counts', profileId] as const,
+    queryKey: [
+      ...VIDEO_WISHLIST_QUERY_KEY,
+      'counts',
+      profileId,
+      everyone ? 'everyone' : 'mine',
+    ] as const,
     queryFn: () =>
-      readJson<VideoWishlistCounts & { success?: boolean }>(apiClient.get('video/wishlist/counts')),
+      readJson<VideoWishlistCounts & { success?: boolean }>(
+        apiClient.get('video/wishlist/counts', {
+          searchParams: everyone ? { everyone: 1 } : {},
+        }),
+      ),
     refetchInterval: 30_000,
   });
 }
@@ -111,6 +124,8 @@ export interface VideoActionTarget {
   tmdb_id: number;
   season_number?: number;
   episode_number?: number;
+  /** #2560: everyone's view searches this profile's wish (admins only) */
+  for_profile?: number;
 }
 
 export interface VideoSearchResult {
@@ -283,4 +298,73 @@ export function youtubeVideoInfoQueryOptions(videoId: string) {
     staleTime: 10 * 60_000,
     retry: false,
   });
+}
+
+// ── where each wanted title files into (#2657) ───────────────────────────────
+
+export interface VideoDestination {
+  id: number;
+  name: string;
+  /** 'picked' | 'assigned' | 'profile' | 'rule: ...' | 'default' */
+  why: string;
+  /** the same, in words */
+  why_text: string;
+}
+
+export interface VideoDestinationTitle {
+  tmdb_id: number;
+  title: string;
+  year: number | null;
+  poster_url: string | null;
+  /** it has files in the library already: they stay where they are */
+  owned: boolean;
+  /** wish rows with a grab on its way: it lands where it was headed */
+  on_the_way: number;
+  destination: VideoDestination | null;
+}
+
+export interface VideoDestinationLibrary {
+  id: number;
+  name: string;
+  folder: string;
+  torrent_category: string | null;
+  usenet_category: string | null;
+  profile_id: number;
+  profile_name: string | null;
+}
+
+export interface VideoDestinations {
+  success?: boolean;
+  titles: VideoDestinationTitle[];
+  libraries: VideoDestinationLibrary[];
+  error?: string;
+}
+
+export function fetchVideoDestinations(kind: 'movie' | 'show'): Promise<VideoDestinations> {
+  return readJson<VideoDestinations>(
+    apiClient.get('video/wishlist/destinations', { searchParams: { kind } }),
+  );
+}
+
+export interface VideoReassignResult {
+  success?: boolean;
+  changed: number;
+  on_the_way: number;
+  owned: number;
+  titles: { tmdb_id: number; destination: VideoDestination | null }[];
+  error?: string;
+}
+
+/** file the titles into a library; libraryId 0 hands them back to the rules */
+export function reassignVideoDestinations(
+  kind: 'movie' | 'show',
+  tmdbIds: number[],
+  libraryId: number,
+  adoptProfile: boolean,
+): Promise<VideoReassignResult> {
+  return readJson<VideoReassignResult>(
+    apiClient.post('video/wishlist/destinations', {
+      json: { kind, tmdb_ids: tmdbIds, library_id: libraryId, adopt_profile: adoptProfile },
+    }),
+  );
 }

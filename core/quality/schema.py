@@ -77,11 +77,13 @@ CREATE TABLE IF NOT EXISTS quality_profiles (
     downsample_enabled INTEGER NOT NULL DEFAULT 0,
     deep_audio_verify INTEGER NOT NULL DEFAULT 0,
     lossless_verify INTEGER,  -- NULL: on (the lossless check rides deep verify, #2444)
+    reject_unconfirmed_longer INTEGER,  -- NULL: on (#2870)
     replace_lower_quality INTEGER NOT NULL DEFAULT 0,
     lossy_copy_enabled INTEGER NOT NULL DEFAULT 0,
     lossy_copy_codec TEXT NOT NULL DEFAULT 'mp3',
     lossy_copy_bitrate TEXT NOT NULL DEFAULT '320',
     lossy_copy_delete_original INTEGER NOT NULL DEFAULT 0,
+    lossy_copy_from_lossy INTEGER NOT NULL DEFAULT 0,
     repair_job_id TEXT NOT NULL DEFAULT 'quality_upgrade',
     repair_settings TEXT NOT NULL DEFAULT '{}',
     is_default INTEGER NOT NULL DEFAULT 0,
@@ -115,6 +117,11 @@ _ADDED_COLUMNS = (
     # every profile keeps what it did until someone turns it off
     ("quality_profiles", "lossless_verify",
      "ALTER TABLE quality_profiles ADD COLUMN lossless_verify INTEGER"),
+    # a file that only passed the length check on the longer-file allowance
+    # and that AcoustID can't confirm tries the next candidate (#2870). NULL
+    # is on, for every profile
+    ("quality_profiles", "reject_unconfirmed_longer",
+     "ALTER TABLE quality_profiles ADD COLUMN reject_unconfirmed_longer INTEGER"),
     ("quality_profiles", "lossy_copy_enabled",
      "ALTER TABLE quality_profiles ADD COLUMN lossy_copy_enabled INTEGER NOT NULL DEFAULT 0"),
     ("quality_profiles", "lossy_copy_codec",
@@ -123,6 +130,9 @@ _ADDED_COLUMNS = (
      "ALTER TABLE quality_profiles ADD COLUMN lossy_copy_bitrate TEXT NOT NULL DEFAULT '320'"),
     ("quality_profiles", "lossy_copy_delete_original",
      "ALTER TABLE quality_profiles ADD COLUMN lossy_copy_delete_original INTEGER NOT NULL DEFAULT 0"),
+    # #2496: the lossy copy also converts a lossy download (opt-in)
+    ("quality_profiles", "lossy_copy_from_lossy",
+     "ALTER TABLE quality_profiles ADD COLUMN lossy_copy_from_lossy INTEGER NOT NULL DEFAULT 0"),
     ("quality_profiles", "repair_job_id",
      "ALTER TABLE quality_profiles ADD COLUMN repair_job_id TEXT NOT NULL DEFAULT 'quality_upgrade'"),
     ("quality_profiles", "repair_settings",

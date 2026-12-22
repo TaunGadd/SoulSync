@@ -591,7 +591,13 @@ export function MusicQualityTab({ store }: SettingsTabProps) {
   const targets = ladder.targets;
   /** a target's place in the list is its identity while it is in it */
   const targetId = (t: RankedTarget) =>
-    JSON.stringify([t.format, t.bit_depth ?? 0, t.min_sample_rate ?? 0, t.min_bitrate ?? 0]);
+    JSON.stringify([
+      t.format,
+      t.bit_depth ?? 0,
+      t.min_sample_rate ?? 0,
+      t.max_sample_rate ?? 0,
+      t.min_bitrate ?? 0,
+    ]);
   const byId = new Map(targets.map((t) => [targetId(t), t]));
   const reorderTargets = (order: string[]) =>
     editLadder((l) =>
@@ -893,6 +899,18 @@ export function MusicQualityTab({ store }: SettingsTabProps) {
                 { value: '192000', label: '≥ 192 kHz' },
               ]}
             />
+            <Select
+              id="rt-add-maxsamplerate"
+              aria-label="Highest sample rate"
+              title="Highest sample rate: a copy above it doesn't match this target"
+              value={add.maxSampleRate}
+              onChange={(event) => setAdd({ ...add, maxSampleRate: event.target.value })}
+              options={[
+                { value: '', label: 'No upper limit' },
+                { value: '48000', label: 'up to 48 kHz' },
+                { value: '96000', label: 'up to 96 kHz' },
+              ]}
+            />
           </span>
           <span className={s.rtAddFields} hidden={lossless}>
             <Select
@@ -965,9 +983,13 @@ export function MusicQualityTab({ store }: SettingsTabProps) {
               <strong>How it works:</strong> each download source is checked against this list top
               down. The first target a source can satisfy wins; a source that meets no target is
               skipped for the next one (source priority still decides between sources that can). For
-              lossless, bit depth and sample rate decide the match. For MP3 and AAC the bitrate is a{' '}
-              <em>minimum</em> (≥), so VBR and mono files are not falsely rejected. After download
-              the real file is checked against the same list.
+              lossless, bit depth and sample rate decide the match. A lossless target can also have
+              a highest sample rate (up to 48 kHz): a copy above it doesn't match, so one file
+              converted up to 192 kHz can't push out every true 24/48 copy. A real 24/192 release
+              doesn't match it either, so keep an uncapped target lower down if you want those as a
+              last resort. For MP3 and AAC the bitrate is a <em>minimum</em> (≥), so VBR and mono
+              files are not falsely rejected. After download the real file is checked against the
+              same list.
             </p>
             <p className={s.fieldNote}>
               <strong>Acquisition and what is kept:</strong> downsampling and the lossy copy run
@@ -1194,17 +1216,30 @@ export function MusicQualityTab({ store }: SettingsTabProps) {
             sub
             label={
               <>
-                Keep lossy output only <Tag danger>deletes the lossless source</Tag>
+                Keep lossy output only <Tag danger>deletes the original</Tag>
               </>
             }
             htmlFor="lossy-copy-delete-original"
-            help="After conversion the FLAC is removed for good, once the copy is checked."
+            help="After conversion the original is removed for good, once the copy is written and reads as audio: the lossless file, and with Also convert lossy downloads on, any lossy file it converts too (AAC, Opus, Vorbis, or MP3 when the copy is another format)."
             more="Its acquired quality stays recorded, so keeping only the lossy file is not shown as a new upgrade."
           >
             <Switch
               id="lossy-copy-delete-original"
               checked={extras.lossyDeleteOriginal}
               onChange={(event) => editExtras({ lossyDeleteOriginal: event.target.checked })}
+            />
+          </Row>
+          <Row
+            sub
+            label="Also convert lossy downloads"
+            htmlFor="lossy-copy-from-lossy"
+            help="An AAC, Opus or Vorbis download is converted to the format above too, at no more than its own bitrate, and judged by what it becomes: an AAC 320 passes an MP3-320-only list."
+            more="Off by default: converting one lossy format into another loses a little more each time. A converted file is never counted as better than the file it came from, so it doesn't stop a real upgrade. A file already in the format above is left as it is."
+          >
+            <Switch
+              id="lossy-copy-from-lossy"
+              checked={extras.lossyFromLossy}
+              onChange={(event) => editExtras({ lossyFromLossy: event.target.checked })}
             />
           </Row>
         </div>
@@ -1215,8 +1250,8 @@ export function MusicQualityTab({ store }: SettingsTabProps) {
         </p>
         <More
           label="Checks and imports"
-          count={5}
-          names="AcoustID-verified only, ffmpeg check, FLAC decode, replace on import, album releases"
+          count={6}
+          names="AcoustID-verified only, longer and unconfirmed, ffmpeg check, FLAC decode, replace on import, album releases"
         >
           <Row
             id="acoustid-require-verified-group"
@@ -1246,6 +1281,21 @@ export function MusicQualityTab({ store }: SettingsTabProps) {
               onChange={(event) => editExtras({ acoustidRequired: event.target.checked })}
             />
           </Row>
+          {!extras.acoustidRequired && (
+            <Row
+              sub
+              label="Try the next copy when a longer file can't be confirmed"
+              htmlFor="acoustid-reject-longer-unconfirmed"
+              help="A file that runs longer than expected and that AcoustID can't confirm is quarantined, and the next candidate is tried."
+              more="A file may run up to 15 seconds longer than the song, because a longer file is usually another master, not a broken download. But a live take of an album track is longer too, and AcoustID often doesn't know it. Each sign on its own still lets a file in; this only acts when both show up together. A live version you asked for isn't affected, its expected length is the live one. The quarantined file can still be approved, and approving it lets the other copies of that song back in."
+            >
+              <Switch
+                id="acoustid-reject-longer-unconfirmed"
+                checked={extras.rejectLongerUnconfirmed}
+                onChange={(event) => editExtras({ rejectLongerUnconfirmed: event.target.checked })}
+              />
+            </Row>
+          )}
           <Row
             label="Verify real audio with ffmpeg"
             htmlFor="audio-completeness-check"

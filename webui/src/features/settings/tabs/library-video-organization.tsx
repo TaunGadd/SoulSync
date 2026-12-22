@@ -17,7 +17,7 @@
  * own fields being left (VoBlock).
  */
 
-import { type ReactNode, useEffect, useRef } from 'react';
+import { type ReactNode, useEffect, useRef, useState } from 'react';
 
 import {
   Btn,
@@ -34,7 +34,9 @@ import {
   StatusWords,
   Switch,
   TemplateField,
+  TestAction,
   TextField,
+  type Tone,
 } from '../ui';
 import s from '../ui/settings.module.css';
 import { shell, useBusyGate } from './library-card';
@@ -447,6 +449,131 @@ function ResolutionLabel({ res, preview }: { res: string; preview: string | null
   );
 }
 
+/** what the last torrent import did, from GET /api/video/organization/hardlinks */
+export interface HardlinkLast {
+  ok?: boolean;
+  message?: string;
+  download_dir?: string;
+  library_dir?: string;
+}
+
+/** one real link test, from POST /api/video/organization/hardlinks/check */
+export interface HardlinkCheck {
+  ok?: boolean;
+  message?: string;
+  download_dir?: string;
+  library_dir?: string;
+}
+
+const HARDLINKS_URL = '/api/video/organization/hardlinks';
+
+/**
+ * Whether hardlinks really work (#2763): the last torrent import's outcome
+ * (a copy because the folders are on two mounts is said here, not only in a
+ * log line), and a Check hardlinks button that makes a real link between
+ * the download and library folders.
+ */
+export function HardlinkStatus({ on }: { on: boolean }) {
+  // asked once the video settings loaded, so the tab still loads on demand
+  const { status } = useVideoOrganization();
+  const loaded = status === 'loaded';
+  const [last, setLast] = useState<HardlinkLast | null>(null);
+  const [folder, setFolder] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [said, setSaid] = useState<{ tone: Tone; text: string; results: HardlinkCheck[] }>({
+    tone: 'idle',
+    text: '',
+    results: [],
+  });
+  useEffect(() => {
+    if (!loaded) return;
+    let live = true;
+    fetch(HARDLINKS_URL, { headers: { Accept: 'application/json' } })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data: { last?: HardlinkLast | null } | null) => {
+        if (live) setLast(data?.last ?? null);
+      })
+      .catch(() => undefined);
+    return () => {
+      live = false;
+    };
+  }, [loaded]);
+  const check = async () => {
+    setBusy(true);
+    try {
+      const r = await fetch(`${HARDLINKS_URL}/check`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+        body: JSON.stringify(folder.trim() ? { download_dir: folder.trim() } : {}),
+      });
+      const data = (await r.json().catch(() => ({}))) as {
+        success?: boolean;
+        ok?: boolean;
+        error?: string;
+        results?: HardlinkCheck[];
+      };
+      if (!data.success) {
+        setSaid({ tone: 'bad', text: data.error || 'The check failed.', results: [] });
+      } else {
+        setSaid({
+          tone: data.ok ? 'ok' : 'bad',
+          text: data.ok ? 'Hardlinks work' : "Hardlinks aren't possible",
+          results: data.results || [],
+        });
+      }
+    } catch {
+      setSaid({ tone: 'bad', text: 'The check failed.', results: [] });
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <>
+      {on && last && !last.ok && last.message ? (
+        <Note>
+          <span id="vo-hardlinks-last">{last.message}</span>
+        </Note>
+      ) : null}
+      {on && last?.ok ? (
+        <Note info>
+          <span id="vo-hardlinks-last">
+            The last torrent went in as a hardlink: the torrent folder and the library show the same
+            file under two names, and it takes the disk once, not twice.
+          </span>
+        </Note>
+      ) : null}
+      <Row
+        sub
+        off={!on}
+        label="Check hardlinks"
+        htmlFor="vo-hardlinks-folder"
+        help="Makes a real hardlink from the download folder into each library folder and says if it worked. Leave the folder empty to use the one your last torrent came from."
+      >
+        <TextField
+          id="vo-hardlinks-folder"
+          placeholder="/downloads/complete"
+          value={folder}
+          onChange={(event) => setFolder(event.target.value)}
+        />
+        <TestAction
+          label="Check hardlinks"
+          buttonId="vo-hardlinks-check"
+          statusId="vo-hardlinks-said"
+          tone={said.tone}
+          said={said.text}
+          busy={busy}
+          onTest={() => void check()}
+        />
+      </Row>
+      {said.results.map((res, i) => (
+        <Note key={i} info={!!res.ok}>
+          <span className="vo-hardlinks-result">{res.message}</span>
+        </Note>
+      ))}
+    </>
+  );
+}
+
 export function VideoImport() {
   const { form } = useVideoOrganization();
   const recyclePath = useField('recycle_path');
@@ -475,8 +602,9 @@ export function VideoImport() {
           id="vo-hardlinks"
           field="torrent_hardlinks"
           label="Hardlink torrents instead of copying"
-          help="A torrent keeps seeding the same file your library plays, so it doesn't take the disk twice. Needs the download and library folders on the same drive; a copy is made when they aren't."
+          help="A torrent keeps seeding the same file your library plays, so it doesn't take the disk twice. Needs the download and library folders on one mount; a copy is made when they aren't."
         />
+        <HardlinkStatus on={!!form.torrent_hardlinks} />
         <Check
           id="vo-verify"
           field="verify_with_ffprobe"
@@ -500,8 +628,9 @@ export function VideoImport() {
           help="Replaced copies, cleaned-up YouTube episodes and dismissed imports go to a recycle folder instead of being deleted."
           more={
             <>
-              An <code>ss_recycle</code> folder inside the library: a safety net if something is
-              replaced by mistake. Copies are kept for torrents.
+              A hidden <code>.ss_recycle</code> folder inside the library (Plex, Jellyfin and
+              Navidrome are told to skip it): a safety net if something is replaced by mistake.
+              Copies are kept for torrents.
             </>
           }
         />
@@ -528,13 +657,13 @@ export function VideoImport() {
           off={!recycle}
           label="Recycle folder"
           htmlFor="vo-recycle-path"
-          help="Optional. One folder for everything; keep it on the same drive as your libraries so moves are instant. Empty uses an ss_recycle folder per library."
+          help="Optional. One folder for everything; keep it on the same drive as your libraries so moves are instant, and outside any folder your media server scans. Empty uses a hidden .ss_recycle folder per library."
         >
           <TextField
             full
             mono
             id="vo-recycle-path"
-            placeholder="empty: ss_recycle inside each library"
+            placeholder="empty: .ss_recycle inside each library"
             value={recyclePath.value}
             onChange={(event) => recyclePath.onChange(event.target.value)}
           />

@@ -14,6 +14,7 @@ const SRC = JS.slice(JS.indexOf('function rankCompare'), JS.indexOf('function re
 
 interface Row {
   accepted?: boolean;
+  scope_fit?: number;
   score?: number;
   rank?: number[];
   username?: string;
@@ -34,6 +35,14 @@ describe('rankCompare', () => {
     expect(api.rankCompare(megusta, other)).toBeGreaterThan(0);
     expect(api.rankCompare(other, megusta)).toBeLessThan(0);
     expect(api.rankCompare(megusta, { rank: [...megusta.rank] })).toBe(0);
+  });
+
+  it('in a pack search the pack beats a better episode (#2748)', () => {
+    const pack = { rank: [1, 300, 0, 0, 0, 5, 9000], scope_fit: 2 };
+    const episode = { rank: [1, 400, 0, 0, 0, 50, 900], scope_fit: 0 };
+    expect(api.rankCompare(pack, episode)).toBeGreaterThan(0);
+    // meeting the profile still comes first
+    expect(api.rankCompare({ ...pack, rank: [0, ...pack.rank.slice(1)] }, episode)).toBeLessThan(0);
   });
 
   it('falls back to accepted then score for a row without rank', () => {
@@ -77,6 +86,19 @@ describe('rankWhyHTML', () => {
     expect(html).toContain('<em>+100</em>');
     expect(html).toContain('closer wins');
     expect(html).toContain('then seeders, then the bigger file');
+  });
+
+  it("shows the indexer's Prowlarr priority after the tie-breaks, as an order (#2858)", () => {
+    const html = api.rankWhyHTML({
+      ...row,
+      breakdown: [...row.breakdown!, { group: 'indexer', label: 'Prowlarr priority 5', points: 0 }],
+    });
+    const t = html.indexOf('Tie-breaks');
+    const i = html.indexOf('<span>Indexer</span></div>');
+    expect(i).toBeGreaterThan(t);
+    expect(html).toContain('<span>Prowlarr priority 5</span><em>lower wins a tie</em>');
+    expect(html).not.toContain('<span>Indexer</span><b>');
+    expect(html).toContain("then the indexer's Prowlarr priority, then seeders");
   });
 
   it('says free slots for a Soulseek row', () => {

@@ -85,6 +85,9 @@ export const SOURCE_LOOK: Record<string, SourceLook> = {
   },
   usenet: { name: 'Usenet', icon: 'news', brand: '108, 140, 255', group: 'Through your indexers' },
   extto: { name: 'External', icon: 'link', brand: '155, 123, 255', group: 'External site' },
+  // asked after every other source by itself, once a friend is searched
+  // (Settings > Devices); in the order only to come sooner
+  friend: { name: 'Friend servers', icon: 'link', brand: '120, 200, 160', group: 'Linked servers' },
   prowlarr: { name: 'Prowlarr', icon: 'search', brand: '255, 176, 32', group: 'Indexers' },
 };
 
@@ -97,6 +100,7 @@ export const KIND_WORD: Record<ChainKind, string> = {
   music: 'music',
   video: 'video',
   audiobooks: 'audiobooks',
+  games: 'games',
 };
 
 const ORDINALS = ['first', 'second', 'third', 'fourth', 'fifth', 'sixth', 'seventh', 'eighth'];
@@ -127,7 +131,9 @@ export function orderSentence(
       ? ['Music tries', 'Music downloads from']
       : kind === 'video'
         ? ['Movies and TV try', 'Movies and TV download from']
-        : ['Books ask', 'Books download from'];
+        : kind === 'games'
+          ? ['Games try', 'Games download from']
+          : ['Books ask', 'Books download from'];
   const name = (id: string): HeroPart => ({ text: nameOf(id), kind: 'name' });
   if (order.length === 0) return [{ text: 'No source is picked yet. Add one below.' }];
   const parts: HeroPart[] = [];
@@ -229,6 +235,7 @@ export const SAVES: Record<ChainKind, string> = {
   music: 'It saves with your other changes.',
   video: 'The video order saves at once.',
   audiobooks: 'It saves with your other changes.',
+  games: 'The games order saves at once.',
 };
 
 /** what a change to the order did, for the toast */

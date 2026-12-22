@@ -281,7 +281,8 @@ def _tag_changes(conn: Any, source_files: List[Dict[str, Any]], target_id: int) 
     context = contexts[0]
     context.update(file_id=source_files[0]["id"], file_path=source_files[0]["path"],
                    sibling_files=[{"id": f["id"], "path": f["path"]} for f in source_files[1:]])
-    entry = tag_preview([context])[0]
+    # you said this file is that track: its title goes on, version word or not
+    entry = tag_preview([context], file_is_the_track=True)[0]
     changes = [{"field": d.get("field"), "from": d.get("file_value"), "to": d.get("db_value")}
                for d in entry.get("diff") or []]
     return {"changes": changes, "error": entry.get("error")}
@@ -380,7 +381,7 @@ def preview_slot_move(database: Any, source_id: int, target_id: int, *,
 
 def apply_slot_move(database: Any, source_id: int, target_id: int, *,
                     config_manager: Any = None, profile_id: int = 1,
-                    write_tags_fn=None, enqueue_fn=None) -> Dict[str, Any]:
+                    write_tags_fn=None, enqueue_fn=None, validate_suggestion=None) -> Dict[str, Any]:
     """Move the track into the slot: library, tags, then folder."""
     from core.library2.entity_history import record_entity_move
     from core.library2.mirror_outbox import (
@@ -388,6 +389,9 @@ def apply_slot_move(database: Any, source_id: int, target_id: int, *,
     from core.library2.wanted import recompute_wanted
 
     with closing(database._get_connection()) as conn:
+        if validate_suggestion is not None:
+            conn.execute("BEGIN IMMEDIATE")
+            validate_suggestion(conn)
         found = _validate(conn, source_id, target_id)
         source, target, files = found["source"], found["target"], found["files"]
         # a read-only folder's file is linked where it is: no tags, no move
@@ -455,7 +459,10 @@ def _retag_moved(database: Any, target: Dict[str, Any], write_tags_fn) -> Dict[s
     """tags: what the target track says, written into the moved file(s)"""
     try:
         if write_tags_fn is None:
-            from core.library2.retag import write_tags as write_tags_fn
+            from functools import partial
+
+            from core.library2.retag import write_tags
+            write_tags_fn = partial(write_tags, file_is_the_track=True)
         return write_tags_fn(database, [int(target["id"])])
     except Exception as exc:  # noqa: BLE001 - the library move stands
         logger.warning("retag after slot move failed for track %s: %s", target["id"], exc)

@@ -90,11 +90,28 @@ class AlbumCompletenessJob(RepairJob):
     auto_fix = True
     supports_artist_scope = True
     supports_file_scope = True
+    runs_in_slices = True
+
+    @staticmethod
+    def _worth_loading(context, settings) -> set:
+        """the albums a sweep can say anything about: enough songs owned, or
+        an artist being watched. The rest were loaded from the catalogue, one
+        provider walk each, only to be skipped afterwards"""
+        with closing(context.db._get_connection()) as conn:
+            return {int(r[0]) for r in conn.execute(
+                "SELECT t.album_id FROM lib2_track_files f JOIN lib2_tracks t ON t.id=f.track_id "
+                "WHERE t.album_id IS NOT NULL AND COALESCE(f.file_state,'active') "
+                "NOT IN ('missing_confirmed','deleted') "
+                "GROUP BY t.album_id HAVING COUNT(DISTINCT f.track_id)>=? "
+                "UNION SELECT al.id FROM lib2_albums al JOIN lib2_artists ar "
+                "ON ar.id=al.primary_artist_id WHERE ar.monitored=1",
+                (int(settings['min_owned_tracks']),))}
 
     def scan(self, context):
         from core.library2.completeness import load_album_catalogue
         from core.library2.editions import default_edition_id
-        from core.library2.maintenance_subjects import active_file_subjects
+        from core.library2.maintenance_subjects import active_file_subject_chunks, active_file_subjects
+        from core.repair_jobs.base import get_scope_file_paths
         from core.library2.monitor_rules import (
             PROVENANCE_USER, explicitly_unmonitored_track_ids, record_rules)
         from core.library2.mirror_outbox import drain, enqueue_projected_tracks
@@ -116,17 +133,57 @@ class AlbumCompletenessJob(RepairJob):
         review = (not target and max_albums is None
                   and str(settings.get('mode') or 'review').strip().lower() != 'automatic')
         keys = hand_tagged_path_keys(context.db)
-        subjects = active_file_subjects(context.db, context.config_manager, include_missing=True)
-        selected = artist_scoped_subjects(context, subjects)
-        albums = sorted({(int(s['album_id']), s.get('owner_profile_id')) for s in selected},
-                        key=lambda item: (item[0], item[1] or 0))
-        protected = {(int(s['album_id']), s.get('owner_profile_id')) for s in subjects
-                     if is_hand_tagged_path(s.get('path'), keys)}
+        # a chunk of whole albums at a time, keeping only the album keys: the
+        # whole-library list of subjects did not fit in memory on a big
+        # library (past 14 GB at 1.2M files), so the run never finished. A
+        # file allowlist reads only the albums holding its files; each album
+        # is whole in its chunk, so its hand-tagged lock is the same
+        allowed = get_scope_file_paths(context)
+        changes = getattr(context, 'album_changes', None)
+        # a sweep only asks for the tracklist. the walk through every service
+        # that fills an album's other blanks (about 10 s each) is the
+        # catalogue backfill's
+        sweep = changes is not None and not target and max_albums is None
+        # once a pass: the next turn goes on with the same pass, already
+        # narrowed (a read of every file, 12 min on a loaded disk per turn)
+        if sweep and not getattr(changes, 'narrowed', False):
+            changes.only(self._worth_loading(context, settings))
+        done_albums = []
+        protected = set()
+
+        def album_keys():
+            """the albums of each chunk, as it is read (chunks go in album order)"""
+            for subjects in active_file_subject_chunks(
+                    context.db, context.config_manager, include_missing=True,
+                    allowed_paths=allowed or None, read=active_file_subjects,
+                    changes=changes, **({'chunk_files': 1000} if sweep else {})):
+                protected.update((int(s['album_id']), s.get('owner_profile_id')) for s in subjects
+                                 if is_hand_tagged_path(s.get('path'), keys))
+                yield from sorted({(int(s['album_id']), s.get('owner_profile_id'))
+                                   for s in artist_scoped_subjects(context, subjects)},
+                                  key=lambda item: (item[0], item[1] or 0))
+
+        if sweep and changes.album_count is not None:
+            # a turn of a long pass starts with its first album, not with a
+            # read of every one left
+            albums, total = album_keys(), changes.album_count
+        else:
+            albums = sorted(set(album_keys()), key=lambda item: (item[0], item[1] or 0))
+            total = len(albums)
         loaded = set()
         completed = 0
         for album_id, owner in albums:
             if context.check_stop() or context.wait_if_paused():
                 break
+            if context.slice_over():
+                result.end_slice()
+                break
+            # whole albums only: every owner of this one was judged
+            if changes is not None and done_albums and album_id != done_albums[-1] \
+                    and len(done_albums) >= 50:
+                changes.checked(done_albums)
+                done_albums = []
+            done_albums.append(album_id)
             if target and str(album_id) != target:
                 continue
             if (album_id, owner) in protected:
@@ -139,7 +196,8 @@ class AlbumCompletenessJob(RepairJob):
                 with closing(context.db._get_connection()) as conn:
                     if album_id not in loaded:
                         load_album_catalogue(context.db, context.config_manager, conn, album_id,
-                                             inherit_monitoring=False)
+                                             inherit_monitoring=False,
+                                             **({'enrich': False} if sweep else {}))
                         loaded.add(album_id)
                     edition_id = default_edition_id(conn, album_id)
                     # upstream b12666102/bfe5cd21c: a track credited only to other
@@ -240,9 +298,13 @@ class AlbumCompletenessJob(RepairJob):
                 logger.warning('Album completeness failed for %s in profile %s: %s',
                                album_id, profile_id, exc)
                 result.errors += 1
+                if done_albums:
+                    done_albums.pop()   # judged again next time
             result.scanned += 1
             if context.update_progress:
-                context.update_progress(result.scanned, len(albums))
+                context.update_progress(result.scanned, total)
+        if changes is not None and done_albums:
+            changes.checked(done_albums[:-1] if context.check_stop() else done_albums)
         if result.auto_fixed:
             # Replay the same transactional Wishlist intents as the Monitor
             # button. Failed operations stay queued for normal reconciliation.

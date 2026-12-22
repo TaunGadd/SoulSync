@@ -64,6 +64,18 @@ def upgradable_track_counts(conn, predicate: str, params: Dict[str, Any]) -> Dic
 # does on its own (imports, upgrades) is picked up by a background recheck once
 # the counts are older than this, so it shows on the next click.
 _UPGRADE_FRESH = 30.0
+# like the worker progress snapshot: a recount never takes more than a tenth
+# of the time between recounts. on a library whose count takes minutes, a
+# 30s window meant an open tab recounted it back to back while downloads ran
+_UPGRADE_COST_FACTOR = 10.0
+# two hours at most: with half an hour a count of 5-7 minutes ran nearly a
+# fifth of the time
+_UPGRADE_FRESH_MAX = 7200.0
+
+
+def _upgrade_ttl(hit: Dict[str, Any]) -> float:
+    cost = float(hit.get("cost") or 0.0)
+    return max(_UPGRADE_FRESH, min(_UPGRADE_FRESH_MAX, cost * _UPGRADE_COST_FACTOR))
 _upgrade_cache: Dict[Any, Dict[str, Any]] = {}
 _upgrade_lock = threading.Lock()
 _upgrade_refreshing: set = set()
@@ -96,8 +108,16 @@ def forget_upgradable_counts() -> None:
 
 def refresh_upgradable_counts() -> None:
     """Recheck every cached count in the background now, not on the next
-    click (core/library2/library_watch calls it once new files settle)."""
-    for key in list(_upgrade_cache):
+    click (core/library2/library_watch calls it once new files settle).
+
+    A count recounted less than its own window ago (``_upgrade_ttl``: ten
+    times what it cost, 30 s to 2 h) waits for the window. While downloads
+    run, files settle every minute or two, and on a library whose recount
+    takes minutes each settle started one: the refresh thread never rested."""
+    now = time.monotonic()
+    for key, hit in list(_upgrade_cache.items()):
+        if now - hit.get("at", 0.0) < _upgrade_ttl(hit) and hit.get("cost", 0.0) * _UPGRADE_COST_FACTOR > _UPGRADE_FRESH:
+            continue
         _refresh_in_background(key, key[1])
 
 
@@ -111,7 +131,7 @@ def _cached_counts(conn, owner: str) -> Dict[int, int] | None:
     hit = _upgrade_cache.get(key)
     if hit is None or hit["profiles"] != _profiles_state(conn):
         return None
-    if time.monotonic() - hit["at"] > _UPGRADE_FRESH:
+    if time.monotonic() - hit["at"] > _upgrade_ttl(hit):
         _refresh_in_background(key, owner)
     return hit["counts"]
 
@@ -133,12 +153,13 @@ def library_upgradable_counts(conn) -> Dict[int, int]:
         cached = _cached_counts(conn, owner)
         if cached is not None:
             return cached
+        began = time.monotonic()
         fingerprint = _upgrade_fingerprint(conn)
         profiles = _profiles_state(conn)
         counts = _count_upgradable(conn, "", {}, owner)
         _upgrade_cache[key] = {
             "at": time.monotonic(), "fingerprint": fingerprint, "profiles": profiles,
-            "counts": counts}
+            "counts": counts, "cost": time.monotonic() - began}
         return counts
 
 
@@ -154,6 +175,7 @@ def _refresh_in_background(key, owner: str) -> None:
             with closing(get_database()._get_connection()) as conn:
                 if _upgrade_key(conn, owner) != key:
                     return
+                began = time.monotonic()
                 fingerprint = _upgrade_fingerprint(conn)
                 profiles = _profiles_state(conn)
                 hit = _upgrade_cache.get(key)
@@ -163,7 +185,7 @@ def _refresh_in_background(key, owner: str) -> None:
                 counts = _count_upgradable(conn, "", {}, owner)
                 _upgrade_cache[key] = {
                     "at": time.monotonic(), "fingerprint": fingerprint, "profiles": profiles,
-                    "counts": counts}
+                    "counts": counts, "cost": time.monotonic() - began}
         except Exception as exc:  # noqa: BLE001 - the old counts stay until the next try
             logger.debug("could-be-better refresh failed: %s", exc)
         finally:
@@ -216,7 +238,9 @@ def _count_upgradable(conn, predicate: str, params: Dict[str, Any], owner: str) 
           JOIN lib2_tracks t ON t.id=at.track_id
           JOIN lib2_albums al ON al.id=t.album_id
           LEFT JOIN lib2_artists ar ON ar.id=al.primary_artist_id
-    """, params).fetchall()
+    """, params)
+    # read row by row: fetchall() held every file of the library as Python
+    # rows at once, several GB on a library of a million files
     default_id = default_quality_profile_id(conn)
     profiles = {int(row['id']): dict(row) for row in conn.execute("SELECT * FROM quality_profiles")}
     settings = {}
@@ -698,49 +722,77 @@ def read_artist_page(conn, *, search: str = "", sort: str = "name", monitored: s
 
     if collection:
         # #2106: the cards' numbers, by the one rule the kept pass also reads
-        from .artist_completeness import _scope_parts, rule_ctes
-        collection_cte = "," + rule_ctes("canonical_members", _scope_parts())
+        # (worked out on its own below, #2854)
         counts_select = ("COALESCE(cc.unverified_albums, 0) AS unverified_albums,"
                          " COALESCE(cc.total, 0) AS track_count,"
                          " COALESCE(cc.present, 0) AS track_files_present,"
                          " COALESCE(cc.watched, 0) AS completeness_watched")
-        counts_join = "LEFT JOIN cc_completeness cc ON cc.artist_id=a.id"
+        counts_join = "LEFT JOIN temp.lib2_artist_page_cc cc ON cc.artist_id=a.id"
     else:
-        collection_cte = ""
         counts_select = ("COALESCE(als.unverified_albums, 0) AS unverified_albums,"
                          " COALESCE(ts.track_count, 0) AS track_count,"
                          " COALESCE(ts.track_files_present, 0) AS track_files_present")
         counts_join = "LEFT JOIN track_stats ts ON ts.artist_id=a.id"
 
+    # #2854: the page and its alias members are worked out first, into temp
+    # tables. sqlite copies a CTE's whole body into every place that names it,
+    # and the completeness rule names canonical_members ~30 times; with the
+    # page query (and every filter's subqueries) inside it, one request opened
+    # 400+ cursors, and sqlite 3.54 (the Docker image's since 3.7.3) refuses a
+    # statement past 1000 ("VIEWs and/or subqueries nested too deep"). as
+    # tables each copy is one cursor
+    conn.execute("DROP TABLE IF EXISTS temp.lib2_artist_page_rows")
+    conn.execute("CREATE TEMP TABLE lib2_artist_page_rows"
+                 " (pos INTEGER PRIMARY KEY, id INTEGER NOT NULL, order_count)")
     if ordered_ids is not None:
-        # the page is already chosen: keep its order through the projection
-        params = {**params, "page_ids": json.dumps(ordered_ids[offset:offset + limit])}
-        page_artists = """
-            SELECT a.*, j.key AS _order_count
-              FROM json_each(:page_ids) j
-              CROSS JOIN lib2_artists a ON a.id = j.value"""
-        outer_order = "a._order_count, a.id"
+        # the page is already chosen: keep its order
+        conn.executemany(
+            "INSERT INTO temp.lib2_artist_page_rows (pos, id, order_count) VALUES (?, ?, ?)",
+            [(pos, aid, pos) for pos, aid in enumerate(ordered_ids[offset:offset + limit], 1)])
     else:
-        page_artists = f"""
-            SELECT a.*, {order_count_col} AS _order_count
-              FROM lib2_artists a
-              {page_join}
-              {where}
-             ORDER BY {page_order}
-             LIMIT :limit OFFSET :offset"""
+        conn.execute(
+            f"""INSERT INTO temp.lib2_artist_page_rows (id, order_count)
+                SELECT a.id, {order_count_col}
+                  FROM lib2_artists a
+                  {page_join}
+                  {where}
+                 ORDER BY {page_order}
+                 LIMIT :limit OFFSET :offset""",
+            {**params, "limit": limit, "offset": offset})
+    # every listed artist is canonical (the where's first clause), so its alias
+    # group is itself plus the rows pointing at it: two index seeks per artist
+    conn.execute("DROP TABLE IF EXISTS temp.lib2_artist_page_canon")
+    conn.execute("CREATE TEMP TABLE lib2_artist_page_canon"
+                 " (member_id INTEGER PRIMARY KEY, canonical_id INTEGER NOT NULL)")
+    conn.execute("""INSERT OR IGNORE INTO temp.lib2_artist_page_canon (member_id, canonical_id)
+                    SELECT p.id, p.id FROM temp.lib2_artist_page_rows p
+                    UNION ALL
+                    SELECT member.id, p.id
+                      FROM temp.lib2_artist_page_rows p
+                      CROSS JOIN lib2_artists member ON member.canonical_artist_id = p.id""")
+    if collection:
+        # the completeness rule is a statement of its own for the same reason:
+        # its CTEs name each other many times over
+        from .artist_completeness import _scope_parts, rule_ctes
+        conn.execute("DROP TABLE IF EXISTS temp.lib2_artist_page_cc")
+        conn.execute(
+            "CREATE TEMP TABLE lib2_artist_page_cc AS WITH canonical_members AS ("
+            " SELECT member_id, canonical_id FROM temp.lib2_artist_page_canon),"
+            + rule_ctes("canonical_members", _scope_parts())
+            + " SELECT artist_id, total, present, unverified_albums, watched FROM cc_completeness")
+    page_artists = """
+            SELECT a.*, p.order_count AS _order_count, p.pos AS _page_pos
+              FROM temp.lib2_artist_page_rows p
+              CROSS JOIN lib2_artists a ON a.id = p.id"""
+    outer_order = "a._page_pos"
     rows = conn.execute(
         f"""
         WITH page_artists AS MATERIALIZED ({page_artists}
         ),
         -- perf25-03: only alias members that fold into an artist ON THIS PAGE
-        -- matter; materializing the whole artist table here made every list
-        -- request scale with library size instead of page size.
-        canonical_members AS MATERIALIZED (
-            SELECT member.id AS member_id,
-                   COALESCE(member.canonical_artist_id, member.id) AS canonical_id
-              FROM lib2_artists member
-             WHERE COALESCE(member.canonical_artist_id, member.id)
-                   IN (SELECT id FROM page_artists)
+        -- matter (worked out above, #2854)
+        canonical_members AS (
+            SELECT member_id, canonical_id FROM temp.lib2_artist_page_canon
         ),
         -- perf25-03 scoped these to `page_artists`, but the PLANNER IGNORED
         -- it: `canonical_members` is a MATERIALIZED CTE with no index, so
@@ -807,7 +859,7 @@ def read_artist_page(conn, *, search: str = "", sort: str = "name", monitored: s
                      ON w.track_id=t.id AND w.profile_id={intent_profile_id()}
               LEFT JOIN lib2_track_files tf ON tf.track_id=t.id{tf_owner}
              GROUP BY cm.canonical_id
-        ){collection_cte}{size_cte}
+        ){size_cte}
         SELECT a.id, a.legacy_artist_id, a.name, a.sort_name, a.image_url, a.genres,
                a.spotify_id, a.musicbrainz_id, a.external_ids, a.soul_id, a.server_source,
                {watchlist_predicate} AS is_watched,

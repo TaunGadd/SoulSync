@@ -100,6 +100,8 @@ const ORDER_HINT: Record<ChainKind, string> = {
     'Tried from the top. The next one only runs when the one above finds nothing. This order saves at once.',
   audiobooks:
     'Asked from the top. A book is fetched as a whole folder, so this decides who is asked first.',
+  games:
+    'Tried from the top. Every acquired ROM enters the DAT hash-verification gate before filing. This order saves at once.',
 };
 
 /** how many sources in the music order the server will skip until they are set up */
@@ -309,6 +311,11 @@ export function SourcesView({
   const hasPanel = (id: string) => !!SOURCE_CONFIG_ID_BY_SRC[id];
 
   function change(next: string[], what: OrderChange) {
+    // a friend can be away for days: never the only place to look
+    if (next.length && next.every((id) => id === 'friend')) {
+      shell().showToast?.('Keep one source of your own beside friend servers.', 'info');
+      return;
+    }
     const previous = full.slice();
     model.commit([...next, ...unknown]);
     shell().showToast?.(changeText(kind, what, next), 'success', null, {
@@ -324,6 +331,18 @@ export function SourcesView({
   }
 
   const settingsButton = (id: string): ReactNode => {
+    if (id === 'friend')
+      return (
+        <Btn
+          kind="ghost"
+          small
+          icon="gear"
+          aria-label="Friend servers settings"
+          onClick={() => nav.go('devices')}
+        >
+          Settings
+        </Btn>
+      );
     if (!hasPanel(id)) return null;
     return unready[id] ? (
       <Btn
@@ -390,7 +409,10 @@ export function SourcesView({
       id,
       name: look.name,
       mark: <SourceMark id={id} size="sm" />,
-      line: `${look.group} · ${elsewhere.length ? usedIn(elsewhere) : statusOf(id, state).text}`,
+      line:
+        id === 'friend'
+          ? 'Asked last by itself once you search a friend. Add it to ask sooner.'
+          : `${look.group} · ${elsewhere.length ? usedIn(elsewhere) : statusOf(id, state).text}`,
       action: hasPanel(id) ? (
         <Btn
           kind="ghost"
@@ -471,7 +493,7 @@ export function SourcesView({
 
       <SectionLabel
         title="Shared download infrastructure"
-        hint="Clients, indexers, and per-library overrides are configured once and shared across Music, Video, and Audiobooks"
+        hint="Clients, indexers, and per-library overrides are configured once and shared across Music, Video, Audiobooks, and Games"
       />
       <Card>
         <Row

@@ -160,14 +160,33 @@ def test_manual_only_jobs_get_no_automation(monkeypatch):
     assert db.rows == []
 
 
+class _EmptyVideoDB:
+    def get_setting(self, k):
+        return None
+
+    def set_setting(self, k, v):
+        pass
+
+
 def test_video_jobs_use_video_action(monkeypatch):
+    _patch_jobs(monkeypatch, music={}, video={"vfake": FakeJob})
+    db, cfg, eng = FakeDB(), FakeConfig(), FakeEngine()
+
+    result = ensure_repair_job_automations(eng, db, cfg, video_db=_EmptyVideoDB())
+
+    assert result["created"] == 1
+    assert db.rows[0]["action_type"] == "video_run_repair_job"
+
+
+def test_no_video_db_seeds_no_video_jobs(monkeypatch):
+    """a video side that's off (#2783) isn't opened for this: its jobs are
+    seeded when it's turned on, from its own settings, never from defaults"""
     _patch_jobs(monkeypatch, music={}, video={"vfake": FakeJob})
     db, cfg, eng = FakeDB(), FakeConfig(), FakeEngine()
 
     result = ensure_repair_job_automations(eng, db, cfg)
 
-    assert result["created"] == 1
-    assert db.rows[0]["action_type"] == "video_run_repair_job"
+    assert result["created"] == 0 and db.rows == []
 
 
 def test_config_interval_overrides_default(monkeypatch):
@@ -219,11 +238,11 @@ class ToggleDB(FakeDB):
     def get_automation(self, automation_id):
         return next((r for r in self.rows if r["id"] == automation_id), None)
 
-    def toggle_automation(self, automation_id):
+    def toggle_automation(self, automation_id, enabled=None):
         r = self.get_automation(automation_id)
         if not r:
             return False
-        r["enabled"] = 0 if r["enabled"] else 1
+        r["enabled"] = (0 if r["enabled"] else 1) if enabled is None else int(bool(enabled))
         return True
 
     def bulk_set_enabled(self, ids, enabled):

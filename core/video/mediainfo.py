@@ -134,17 +134,63 @@ def stream_languages(streams: Any, codec_type: str) -> list:
     return out
 
 
+def _forced(stream: Any) -> bool:
+    """a forced subtitle track: only the foreign lines and the signs"""
+    if not isinstance(stream, dict):
+        return False
+    disp = stream.get("disposition") if isinstance(stream.get("disposition"), dict) else {}
+    tags = stream.get("tags") if isinstance(stream.get("tags"), dict) else {}
+    return bool(disp.get("forced")) or "forced" in str(tags.get("title") or "").lower()
+
+
+def _dovi_info(video: dict) -> tuple[bool, int | None, int | None]:
+    """Return (has_dv, dv_profile, dv_bl_signal_compatibility_id) from stream side_data_list."""
+    has_dv = False
+    profile: int | None = None
+    bl_compat: int | None = None
+    for d in video.get("side_data_list") or []:
+        if not isinstance(d, dict):
+            continue
+        stype = str(d.get("side_data_type") or "").lower()
+        if "dovi" in stype or "dolby vision" in stype:
+            has_dv = True
+            if d.get("dv_profile") is not None:
+                profile = _int(d.get("dv_profile"))
+            if d.get("dv_bl_signal_compatibility_id") is not None:
+                try:
+                    bl_compat = int(d["dv_bl_signal_compatibility_id"])
+                except (TypeError, ValueError):
+                    pass
+    return has_dv, profile, bl_compat
+
+
 def _dynamic_range(video: Any) -> str | None:
     """'DV', 'HDR10', 'HDR10+', 'HLG' (joined, DV first) from a video stream's
-    transfer function and side data; None for SDR"""
+    transfer function and side data; None for SDR.
+
+    Dolby Vision Profile 5 uses proprietary IPTPQc2 with NO HDR10/HLG base
+    layer even when a muxer tags color_transfer=smpte2084, so it is always
+    labeled plain 'DV' (never 'DV HDR10'). Profile 7 and Profile 8.1 carry an
+    HDR10 base layer ('DV HDR10'); Profile 8.4 carries HLG ('DV HLG')."""
     if not isinstance(video, dict):
         return None
     side = " ".join(str((d or {}).get("side_data_type") or "").lower()
                     for d in (video.get("side_data_list") or []) if isinstance(d, dict))
     transfer = str(video.get("color_transfer") or "").lower()
+    has_dv, dv_profile, dv_bl_compat = _dovi_info(video)
     parts = []
-    if "dovi" in side or "dolby vision" in side:
+    if has_dv:
         parts.append("DV")
+        if dv_profile == 5:
+            return "DV"
+        if dv_profile == 8 and dv_bl_compat == 2:
+            # Profile 8.2: SDR base layer (no HDR10/HLG base)
+            return "DV"
+        if dv_profile == 8 and dv_bl_compat == 4:
+            return "DV HLG"
+        if dv_profile == 7 or (dv_profile == 8 and dv_bl_compat == 1):
+            parts.append("HDR10+" if "hdr10+" in side or "2094-40" in side else "HDR10")
+            return " ".join(parts)
     if transfer == "smpte2084":
         parts.append("HDR10+" if "hdr10+" in side or "2094-40" in side else "HDR10")
     elif transfer == "arib-std-b67":
@@ -187,6 +233,10 @@ def parse_ffprobe(data: Any) -> dict:
         # the language tags Thibs asked for: audio, beside subs and resolution
         "audio_languages": stream_languages(streams, "audio"),
         "subtitle_languages": stream_languages(streams, "subtitle"),
+        # #2556: subtitles that carry the whole dialogue, a forced-only track
+        # (the signs and the foreign lines) left out
+        "dialogue_subtitle_languages": stream_languages(
+            [st for st in streams if not _forced(st)], "subtitle"),
         # the title tag a release group leaves inside the file
         # ('The.100.S01E01.1080p.BluRay.x265-RARBG'): the import checks it
         # names the show it is being filed as

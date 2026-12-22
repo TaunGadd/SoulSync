@@ -95,9 +95,17 @@ def _resolve_scope(scope):
         # SCOPE_PARKED is the kill switch; `any_own_library_exists()` is every
         # install where nobody keeps a second directory -- there is nothing to
         # separate, so the predicate must be ABSENT and not merely true.
-        if SCOPE_PARKED or not any_own_library_exists():
+        if SCOPE_PARKED:
             return ANY_OWNER
-        return current_library_scope()
+        scope = current_library_scope()
+        # a personal view of the shared pool (#2652) filters even where
+        # nobody keeps a library of their own
+        from core.library.personal_library import PersonalScope
+        if isinstance(scope, PersonalScope):
+            return scope
+        if not any_own_library_exists():
+            return ANY_OWNER
+        return scope
     except Exception:  # noqa: BLE001 - unreadable scope means do not filter
         return ANY_OWNER
 
@@ -122,6 +130,12 @@ def owner_clause(scope=_AMBIENT, column: str = "owned_f.owner_profile_id") -> st
     if resolved is ANY_OWNER or resolved is None:
         return ""
     if resolved == "shared":
+        personal = getattr(resolved, "profile_id", None)
+        if personal is not None:
+            # the shared pool, only the tracks that are this profile's (#2652)
+            from core.library.personal_library import membership_sql
+            track = column.rsplit(".", 1)[0] + ".track_id" if "." in column else "track_id"
+            return f" AND +{column} IS NULL" + membership_sql(personal, track)
         return f" AND +{column} IS NULL"
     return f" AND +{column} = {int(resolved)}"
 
@@ -573,25 +587,29 @@ def on_server_sql(entity_type: str, alias: str, server_source: Optional[str]) ->
     # library too. a server account that can't see it (navidrome with the
     # library hidden off season) would otherwise make every album in it look
     # missing, and the wishlist would download it all again into the main folder
-    secondary = _secondary_prefix()
-    if secondary and entity_type in ("album", "track"):
+    # the same for every other library folder a rule files albums in
+    prefixes = _secondary_prefixes()
+    if prefixes and entity_type in ("album", "track"):
         track_match = (f"f2.track_id = {alias}.id" if entity_type == "track" else
                        f"f2.track_id IN (SELECT t2.id FROM lib2_tracks t2 WHERE t2.album_id = {alias}.id)")
+        in_folder = " OR ".join("substr(f2.path, 1, ?) = ?" for _ in prefixes)
         sql += (f" OR EXISTS (SELECT 1 FROM lib2_track_files f2 WHERE {track_match}"
                 " AND COALESCE(f2.file_state, 'active') = 'active'"
-                " AND substr(f2.path, 1, ?) = ?)")
-        params += [len(secondary), secondary]
+                f" AND ({in_folder}))")
+        for prefix in prefixes:
+            params += [len(prefix), prefix]
     return sql + ")", params
 
 
-def _secondary_prefix() -> str:
-    """the secondary library folder as a path prefix, or '' when it's off"""
+def _secondary_prefixes() -> list:
+    """every library folder a rule files albums in, as path prefixes. empty
+    when none is on"""
     try:
-        from core.library_rules import secondary_root
+        from core.library_rules import secondary_roots
         from core.library2.library_roots import normalize_prefix
-        return normalize_prefix(secondary_root())
+        return [p for p in (normalize_prefix(root) for root in secondary_roots()) if p]
     except Exception:  # noqa: BLE001 - no rules, no extra folder
-        return ""
+        return []
 
 
 __all__ = ["ANY_OWNER", "in_library_sql", "library_index_artist_ids_sql", "owned_in_library_sql", "intent_profile_id", "library_artist_sql", "library_member_sql", "monitored_sql", "on_server_sql", "owned_sql",
